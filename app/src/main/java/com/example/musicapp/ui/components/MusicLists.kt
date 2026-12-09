@@ -18,8 +18,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLinkStyles
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withLink
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -105,6 +111,78 @@ fun ShelfPlaceholder(title: String) {
     }
 }
 
+private val ARTIST_SEPARATOR_REGEX = Regex("""(\s*,\s*|\s+&\s+|\s+feat\.\s+|\s+ft\.\s+|\s+x\s+|\s*/\s*)""", RegexOption.IGNORE_CASE)
+
+/**
+ * Displays credited artist names where tapping any individual artist opens their Artist page,
+ * while tapping separators, prefixes/suffixes, or surrounding row space leaves row clicks intact.
+ */
+@Composable
+fun ClickableArtistText(
+    artistText: String,
+    onArtistClick: ((String) -> Unit)?,
+    modifier: Modifier = Modifier,
+    style: TextStyle = LocalTextStyle.current,
+    color: Color = Color(0xFFA0AEC0),
+    maxLines: Int = 1,
+    overflow: TextOverflow = TextOverflow.Ellipsis,
+    prefix: String = "",
+    suffix: String = ""
+) {
+    if (onArtistClick == null || artistText.isBlank()) {
+        Text(
+            text = "$prefix$artistText$suffix",
+            style = style,
+            color = color,
+            maxLines = maxLines,
+            overflow = overflow,
+            modifier = modifier
+        )
+        return
+    }
+    val annotated = remember(artistText, prefix, suffix, color, onArtistClick) {
+        buildAnnotatedString {
+            if (prefix.isNotEmpty()) append(prefix)
+            val linkStyle = TextLinkStyles(
+                style = SpanStyle(color = color),
+                pressedStyle = SpanStyle(color = Color.White)
+            )
+            var cursor = 0
+            for (match in ARTIST_SEPARATOR_REGEX.findAll(artistText)) {
+                val part = artistText.substring(cursor, match.range.first).trim()
+                if (part.isNotEmpty()) {
+                    withLink(LinkAnnotation.Clickable("artist:$part", linkStyle) { onArtistClick(part) }) {
+                        append(artistText.substring(cursor, match.range.first))
+                    }
+                } else {
+                    append(artistText.substring(cursor, match.range.first))
+                }
+                append(match.value)
+                cursor = match.range.last + 1
+            }
+            if (cursor < artistText.length) {
+                val tail = artistText.substring(cursor)
+                val clean = tail.trim()
+                if (clean.isNotEmpty()) {
+                    withLink(LinkAnnotation.Clickable("artist:$clean", linkStyle) { onArtistClick(clean) }) {
+                        append(tail)
+                    }
+                } else {
+                    append(tail)
+                }
+            }
+            if (suffix.isNotEmpty()) append(suffix)
+        }
+    }
+    Text(
+        text = annotated,
+        style = style.copy(color = color),
+        maxLines = maxLines,
+        overflow = overflow,
+        modifier = modifier
+    )
+}
+
 /** A song in a vertical list. */
 @Composable
 fun SongRow(
@@ -114,7 +192,8 @@ fun SongRow(
     onClick: () -> Unit,
     onMore: () -> Unit,
     accent: Color,
-    index: Int? = null
+    index: Int? = null,
+    onArtistClick: ((String) -> Unit)? = null
 ) {
     Row(
         modifier = Modifier
@@ -136,12 +215,11 @@ fun SongRow(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
-            Text(
-                if (song.isEpisode) song.releaseDate.ifBlank { song.artist } else song.artist,
-                color = Color(0xFFA0AEC0),
-                fontSize = 13.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+            ClickableArtistText(
+                artistText = if (song.isEpisode) song.releaseDate.ifBlank { song.artist } else song.artist,
+                onArtistClick = if (song.isEpisode) null else onArtistClick,
+                style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
+                color = Color(0xFFA0AEC0)
             )
         }
         if (isLoading) {

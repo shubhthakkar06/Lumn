@@ -165,7 +165,12 @@ fun ArtistScreen(
                                 onClick = { viewModel.playSong(song, songs) },
                                 onMore = { optionsFor = song },
                                 accent = accent,
-                                index = i + 1
+                                index = i + 1,
+                                onArtistClick = { name ->
+                                    if (!name.equals(page.name, ignoreCase = true)) {
+                                        navigate(Screen.Artist(name))
+                                    }
+                                }
                             )
                         }
                     }

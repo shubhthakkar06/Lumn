@@ -473,12 +473,13 @@ fun FullScreenPlayerSheet(
                         overflow = TextOverflow.Ellipsis
                     )
                     Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = song.artist,
+                    com.example.musicapp.ui.components.ClickableArtistText(
+                        artistText = song.artist,
+                        onArtistClick = if (song.isEpisode || onNavigateToArtist == null) null else { artist ->
+                            onNavigateToArtist(artist)
+                        },
                         style = MaterialTheme.typography.bodyMedium,
-                        color = Color(0xFFA0A0A0),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        color = Color(0xFFA0A0A0)
                     )
                 }
 
@@ -857,12 +858,13 @@ fun FullScreenPlayerSheet(
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
-                                Text(
-                                    text = simSong.artist,
+                                com.example.musicapp.ui.components.ClickableArtistText(
+                                    artistText = simSong.artist,
+                                    onArtistClick = if (simSong.isEpisode || onNavigateToArtist == null) null else { artist ->
+                                        onNavigateToArtist(artist)
+                                    },
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = Color(0xFFA0A0A0),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+                                    color = Color(0xFFA0A0A0)
                                 )
                             }
                             IconButton(
@@ -1003,12 +1005,14 @@ fun FullScreenPlayerSheet(
                                 overflow = TextOverflow.Ellipsis
                             )
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(
-                                    text = song.artist,
+                                com.example.musicapp.ui.components.ClickableArtistText(
+                                    artistText = song.artist,
+                                    onArtistClick = if (song.isEpisode || onNavigateToArtist == null) null else { artist ->
+                                        isLyricsExpanded = false
+                                        onNavigateToArtist(artist)
+                                    },
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = Color(0xFFA0A0A0),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+                                    color = Color(0xFFA0A0A0)
                                 )
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text(
@@ -1174,6 +1178,12 @@ fun FullScreenPlayerSheet(
                 queue = upcomingQueue,
                 onSongSelected = { index, _ -> viewModel.playUpcomingQueueItem(index) },
                 onMoveItem = viewModel::moveUpcomingQueueItem,
+                onArtistClick = onNavigateToArtist?.let { navigate ->
+                    { artist ->
+                        showQueueDialog = false
+                        navigate(artist)
+                    }
+                },
                 onDismiss = { showQueueDialog = false }
             )
         }

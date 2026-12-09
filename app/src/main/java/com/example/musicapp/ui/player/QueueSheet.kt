@@ -31,6 +31,8 @@ import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import sh.calvin.reorderable.ReorderableItem
 import com.example.musicapp.data.network.SongInfo
+import com.example.musicapp.ui.components.ClickableArtistText
+import com.example.musicapp.ui.components.TrackArtwork
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
@@ -39,6 +41,7 @@ fun QueueSheet(
     queue: List<SongInfo>,
     onSongSelected: (Int, SongInfo) -> Unit,
     onMoveItem: (fromIndex: Int, toIndex: Int) -> Unit,
+    onArtistClick: ((String) -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
     val listState = rememberLazyListState()
@@ -91,7 +94,7 @@ fun QueueSheet(
                     .padding(12.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                AsyncImage(
+                TrackArtwork(
                     model = currentSong.albumArtUrl,
                     contentDescription = currentSong.title,
                     contentScale = ContentScale.Crop,
@@ -108,12 +111,11 @@ fun QueueSheet(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                    Text(
-                        text = currentSong.artist,
+                    ClickableArtistText(
+                        artistText = currentSong.artist,
+                        onArtistClick = if (currentSong.isEpisode) null else onArtistClick,
                         style = MaterialTheme.typography.bodySmall,
-                        color = Color(0xFFA0A0A0),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        color = Color(0xFFA0A0A0)
                     )
                 }
                 Icon(
@@ -200,7 +202,7 @@ fun QueueSheet(
                                 .padding(vertical = 8.dp, horizontal = 4.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            AsyncImage(
+                            TrackArtwork(
                                 model = song.albumArtUrl,
                                 contentDescription = song.title,
                                 contentScale = ContentScale.Crop,
@@ -217,12 +219,11 @@ fun QueueSheet(
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
-                                Text(
-                                    text = song.artist,
+                                ClickableArtistText(
+                                    artistText = song.artist,
+                                    onArtistClick = if (song.isEpisode) null else onArtistClick,
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = Color(0xFFA0A0A0),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+                                    color = Color(0xFFA0A0A0)
                                 )
                             }
                             Icon(

@@ -58,6 +58,8 @@ import com.example.musicapp.data.network.SongInfo
 import com.example.musicapp.data.playlist.PlaylistManager
 import com.example.musicapp.data.settings.SettingsManager
 import com.example.musicapp.theme.AppThemeHelper
+import com.example.musicapp.ui.components.ClickableArtistText
+import com.example.musicapp.ui.components.TrackArtwork
 import com.example.musicapp.ui.main.MainScreenViewModel
 import com.example.musicapp.ui.navigation.Screen
 import com.example.musicapp.ui.player.PlayerOptionsSheet
@@ -387,7 +389,7 @@ fun PlaylistScreen(
                         Icon(Icons.Default.Favorite, contentDescription = "Liked Songs", tint = Color.White, modifier = Modifier.size(76.dp))
                     }
                 } else if (effectiveCover.isNotBlank()) {
-                    AsyncImage(
+                    TrackArtwork(
                         model = effectiveCover,
                         contentDescription = "Playlist Cover",
                         contentScale = ContentScale.Crop,
@@ -662,7 +664,7 @@ fun PlaylistScreen(
                     .padding(horizontal = 16.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                AsyncImage(
+                TrackArtwork(
                     model = song.albumArtUrl.ifBlank { effectiveCover },
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
@@ -696,12 +698,13 @@ fun PlaylistScreen(
                             )
                             Spacer(modifier = Modifier.width(4.dp))
                         }
-                        Text(
-                            text = song.artist,
+                        ClickableArtistText(
+                            artistText = song.artist,
+                            onArtistClick = if (song.isEpisode || onNavigate == null) null else { artist ->
+                                onNavigate(Screen.Artist(artist))
+                            },
                             style = MaterialTheme.typography.bodySmall,
-                            color = Color(0xFFA0A0A0),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            color = Color(0xFFA0A0A0)
                         )
                     }
                 }

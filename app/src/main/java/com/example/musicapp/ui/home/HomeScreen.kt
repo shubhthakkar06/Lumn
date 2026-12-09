@@ -141,6 +141,7 @@ fun HomeScreen(
                         cover = last.albumArtUrl,
                         accent = themeAccent,
                         onPlay = { viewModel?.playSong(SongInfo(last.videoId, last.title, last.artist, last.albumArtUrl)) },
+                        onArtistClick = { artist -> onNavigate(Screen.Artist(artist)) },
                         onRadio = {
                             val seed = SongInfo(last.videoId, last.title, last.artist, last.albumArtUrl)
                             openMix("radio:song:" + kotlinx.serialization.json.Json.encodeToString(SongInfo.serializer(), seed), "${last.title} Radio", "Based on ${last.title}", last.albumArtUrl)
@@ -227,7 +228,15 @@ fun HomeScreen(
 }
 
 @Composable
-private fun ResumeCard(title: String, artist: String, cover: String, accent: Color, onPlay: () -> Unit, onRadio: () -> Unit) {
+private fun ResumeCard(
+    title: String,
+    artist: String,
+    cover: String,
+    accent: Color,
+    onPlay: () -> Unit,
+    onArtistClick: (String) -> Unit,
+    onRadio: () -> Unit
+) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -243,7 +252,12 @@ private fun ResumeCard(title: String, artist: String, cover: String, accent: Col
         Column(Modifier.weight(1f)) {
             Text("PICK UP WHERE YOU LEFT OFF", color = Color(0xFF00D2FF), fontSize = 11.sp, fontWeight = FontWeight.ExtraBold)
             Text(title, color = Color.White, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(artist, color = Color(0xFFA0AEC0), fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            com.example.musicapp.ui.components.ClickableArtistText(
+                artistText = artist,
+                onArtistClick = onArtistClick,
+                style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
+                color = Color(0xFFA0AEC0)
+            )
             Spacer(Modifier.height(8.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.size(36.dp).clip(CircleShape).background(accent), contentAlignment = Alignment.Center) {

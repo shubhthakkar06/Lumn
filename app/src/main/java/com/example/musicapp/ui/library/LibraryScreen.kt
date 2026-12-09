@@ -466,7 +466,7 @@ fun LibraryScreen(
                                         Icon(Icons.Default.MusicNote, contentDescription = null, tint = Color.White, modifier = Modifier.size(38.dp))
                                     }
                                 } else {
-                                    AsyncImage(
+                                    com.example.musicapp.ui.components.TrackArtwork(
                                         model = item.imageUrl,
                                         contentDescription = item.title,
                                         contentScale = ContentScale.Crop,
@@ -552,7 +552,7 @@ fun LibraryScreen(
                                     Icon(Icons.Default.MusicNote, contentDescription = null, tint = Color.White, modifier = Modifier.size(26.dp))
                                 }
                             } else {
-                                AsyncImage(
+                                com.example.musicapp.ui.components.TrackArtwork(
                                     model = item.imageUrl,
                                     contentDescription = item.title,
                                     contentScale = ContentScale.Crop,

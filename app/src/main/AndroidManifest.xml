@@ -51,6 +51,9 @@
         <service
             android:name=".service.PlaybackService"
             android:exported="true"
+            android:icon="@mipmap/ic_launcher"
+            android:roundIcon="@mipmap/ic_launcher_round"
+            android:label="@string/app_name"
             android:foregroundServiceType="mediaPlayback">
             <intent-filter>
                 <action android:name="androidx.media3.session.MediaLibraryService" />
@@ -59,16 +62,28 @@
             </intent-filter>
         </service>
 
+        <!-- Serves cached track and playlist artwork to Android Auto and external media controllers. -->
+        <provider
+            android:name=".service.RivaraArtworkProvider"
+            android:authorities="${applicationId}.artwork"
+            android:exported="true" />
+
         <!-- Downloads run as WorkManager foreground work so they survive the app closing. -->
         <service
             android:name="androidx.work.impl.foreground.SystemForegroundService"
             android:foregroundServiceType="dataSync"
             tools:node="merge" />
 
-        <!-- Lets Android Auto list Rivara as a media app. -->
+        <!-- Lets Android Auto list Rivara as a media app with its logo and theme. -->
         <meta-data
             android:name="com.google.android.gms.car.application"
             android:resource="@xml/automotive_app_desc" />
+        <meta-data
+            android:name="com.google.android.gms.car.notification.SmallIcon"
+            android:resource="@drawable/ic_rivara_notification" />
+        <meta-data
+            android:name="com.google.android.gms.car.application.theme"
+            android:resource="@style/CarAppTheme" />
     </application>
 
 </manifest>

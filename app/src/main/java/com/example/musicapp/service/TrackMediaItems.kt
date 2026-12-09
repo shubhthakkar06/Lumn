@@ -21,7 +21,9 @@ object TrackMediaItems {
     private const val EXTRA_SONG = "rivara_song_json"
     private val json = Json { ignoreUnknownKeys = true }
 
-    fun toMediaItem(song: SongInfo): MediaItem {
+    fun toMediaItem(song: SongInfo): MediaItem = toMediaItem(song, null)
+
+    fun toMediaItem(song: SongInfo, metadataExtras: Bundle?): MediaItem {
         val uri = Uri.Builder()
             .scheme(SCHEME)
             .authority("track")
@@ -36,15 +38,24 @@ object TrackMediaItems {
             .build()
 
         val stored = if (song.isEpisode) song else song.copy(audioStreamUrl = null)
+        val extras = Bundle().apply {
+            if (metadataExtras != null) putAll(metadataExtras)
+            putString(EXTRA_SONG, json.encodeToString(stored))
+        }
+        val artworkUri = RivaraArtworkProvider.uriFor(song.videoId, song.albumArtUrl)
         val metadata = MediaMetadata.Builder()
             .setTitle(song.title)
+            .setDisplayTitle(song.title)
             .setArtist(song.artist)
+            .setSubtitle(song.artist)
             .setAlbumTitle(song.albumName.ifBlank { null })
+            .setMediaType(if (song.isEpisode) MediaMetadata.MEDIA_TYPE_PODCAST_EPISODE else MediaMetadata.MEDIA_TYPE_MUSIC)
             .setIsPlayable(true)
             .setIsBrowsable(false)
-            .setExtras(Bundle().apply { putString(EXTRA_SONG, json.encodeToString(stored)) })
+            .setExtras(extras)
+            .setArtworkUri(artworkUri)
             .apply {
-                if (song.albumArtUrl.isNotBlank()) runCatching { setArtworkUri(Uri.parse(song.albumArtUrl)) }
+                if (song.durationSeconds > 0L) setDurationMs(song.durationSeconds * 1000L)
             }
             .build()
 
@@ -112,11 +123,17 @@ object TrackMediaItems {
         }
         val meta = item.mediaMetadata
         val uri = item.localConfiguration?.uri
+        val artUri = meta.artworkUri
+        val artUrl = when {
+            artUri == null -> ""
+            artUri.authority == RivaraArtworkProvider.AUTHORITY -> artUri.getQueryParameter("u").orEmpty()
+            else -> artUri.toString()
+        }
         return SongInfo(
             videoId = item.mediaId,
             title = meta.title?.toString().orEmpty(),
             artist = meta.artist?.toString().orEmpty(),
-            albumArtUrl = meta.artworkUri?.toString().orEmpty(),
+            albumArtUrl = artUrl,
             albumName = meta.albumTitle?.toString().orEmpty(),
             durationSeconds = uri?.getQueryParameter("d")?.toLongOrNull() ?: 0L
         )

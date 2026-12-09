@@ -48,7 +48,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberSaveable
 import androidx.compose.runtime.setValue
 import com.example.musicapp.theme.MusicAppTheme
 import kotlinx.coroutines.Dispatchers
@@ -77,6 +77,11 @@ private val LUMN_UPDATE_MANIFESTS = listOf(
 private data class AvailableUpdate(val versionName: String, val versionCode: Long, val apkUrl: String, val notes: String)
 
 class MainActivity : ComponentActivity() {
+  companion object {
+    @Volatile
+    private var hasShownLaunchSplashThisProcess = false
+  }
+
   private val availableUpdate = MutableStateFlow<AvailableUpdate?>(null)
   private val pendingSharedSong = MutableStateFlow<SongInfo?>(null)
   private val pendingSharedPlaylist = MutableStateFlow<UserPlaylist?>(null)
@@ -96,10 +101,14 @@ class MainActivity : ComponentActivity() {
     }
     setContent {
       MusicAppTheme {
-        var showLaunchSplash by remember { mutableStateOf(true) }
-        LaunchedEffect(Unit) {
-          delay(1_050)
-          showLaunchSplash = false
+        // Only play the launch intro once on cold app launch, never on rotation or activity recreation.
+        var showLaunchSplash by rememberSaveable { mutableStateOf(!hasShownLaunchSplashThisProcess) }
+        LaunchedEffect(showLaunchSplash) {
+          if (showLaunchSplash) {
+            hasShownLaunchSplashThisProcess = true
+            delay(1_050)
+            showLaunchSplash = false
+          }
         }
         val update by availableUpdate.collectAsState()
         val sharedSong by pendingSharedSong.collectAsState()

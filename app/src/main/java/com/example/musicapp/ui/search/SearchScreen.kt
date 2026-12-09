@@ -644,12 +644,12 @@ fun SearchScreen(
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
-                                        Text(
-                                            text = "Song • ${song.artist}",
+                                        com.example.musicapp.ui.components.ClickableArtistText(
+                                            artistText = song.artist,
+                                            prefix = "Song • ",
+                                            onArtistClick = { artist -> onNavigate(Screen.Artist(artist)) },
                                             style = MaterialTheme.typography.bodySmall,
-                                            color = Color(0xFF909AAB),
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
+                                            color = Color(0xFF909AAB)
                                         )
                                     }
                                     if (isLoading) {

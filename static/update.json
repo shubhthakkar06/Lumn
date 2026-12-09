@@ -3,5 +3,5 @@
   "versionCode": 44,
   "minimumVersionCode": 44,
   "apkUrl": "https://github.com/shubhthakkar06/Lumn/releases/latest/download/Lumn.apk",
-  "releaseNotes": "Rivara 3.0.2: Google sign-in fixed, live library sync across phone, Mac and watch, shows and episodes (follow YouTube channels like BAPS Satsang), Song/Video switch, new Rivara Sound engine, drag-to-reorder playlists, profile photos and better search for every artist."
+  "releaseNotes": "Rivara 3.0.3: Android Auto upgrade (Rivara logo & theme, song/playlist thumbnails, queue, playlists, downloads, search, and Like/Shuffle/Repeat/Radio player controls), tap any artist name to open their Artist page, offline thumbnails cached for downloaded songs, and launch animation fixed on screen rotation."
 }

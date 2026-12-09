@@ -37,6 +37,7 @@ import com.example.musicapp.data.auth.UserManager
 import com.example.musicapp.data.download.MusicDownloadManager
 import com.example.musicapp.data.download.DownloadStatus
 import com.example.musicapp.data.DefaultDataRepository
+import com.example.musicapp.ui.components.TrackArtwork
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -89,7 +90,7 @@ fun PlayerOptionsSheet(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                AsyncImage(
+                TrackArtwork(
                     model = song.albumArtUrl,
                     contentDescription = song.title,
                     contentScale = ContentScale.Crop,
@@ -108,12 +109,14 @@ fun PlayerOptionsSheet(
                         overflow = TextOverflow.Ellipsis
                     )
                     Spacer(modifier = Modifier.height(2.dp))
-                    Text(
-                        text = song.artist,
+                    com.example.musicapp.ui.components.ClickableArtistText(
+                        artistText = song.artist,
+                        onArtistClick = if (song.isEpisode) null else { artist ->
+                            onDismiss()
+                            onViewArtist(artist)
+                        },
                         style = MaterialTheme.typography.bodyMedium,
-                        color = Color(0xFFA0AEC0),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        color = Color(0xFFA0AEC0)
                     )
                 }
                 IconButton(

@@ -2,4 +2,11 @@
 <resources>
 
     <style name="Theme.MusicApp" parent="android:Theme.Material.Light.NoActionBar" />
+
+    <!-- Android Auto media app theme (Rivara cyan & emerald accent on deep dark) -->
+    <style name="CarAppTheme" parent="android:Theme.Material.NoActionBar">
+        <item name="android:colorPrimary">#00D2FF</item>
+        <item name="android:colorPrimaryDark">#0A1018</item>
+        <item name="android:colorAccent">#00F59B</item>
+    </style>
 </resources>

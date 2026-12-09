@@ -12,10 +12,15 @@ import java.io.IOException
 object AtomicFiles {
     @Throws(IOException::class)
     fun writeText(target: File, text: String) {
+        writeBytes(target, text.toByteArray(Charsets.UTF_8))
+    }
+
+    @Throws(IOException::class)
+    fun writeBytes(target: File, bytes: ByteArray) {
         target.parentFile?.mkdirs()
         val temp = File(target.parentFile, "${target.name}.tmp")
         FileOutputStream(temp).use { out ->
-            out.write(text.toByteArray(Charsets.UTF_8))
+            out.write(bytes)
             out.flush()
             out.fd.sync()
         }

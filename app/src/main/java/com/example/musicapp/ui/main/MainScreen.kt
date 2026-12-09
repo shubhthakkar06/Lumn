@@ -84,7 +84,7 @@ fun MainScreen(
     val currentScreen = nav.current
     val screenStateHolder = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
 
-    var isPlayerExpanded by remember { mutableStateOf(false) }
+    var isPlayerExpanded by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     var showConnectFromMini by remember { mutableStateOf(false) }
 
     LaunchedEffect(sharedPlaylist) {
@@ -342,8 +342,7 @@ fun MainScreen(
                         onClose = { isPlayerExpanded = false },
                         onNavigateToArtist = { artistName ->
                             isPlayerExpanded = false
-                            val cleanArtist = artistName.split(",").firstOrNull()?.trim() ?: artistName
-                            navigateTo(Screen.Artist(cleanArtist))
+                            navigateTo(Screen.Artist(artistName.trim()))
                         }
                     )
                 }

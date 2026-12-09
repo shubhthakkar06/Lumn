@@ -32,6 +32,8 @@ import com.example.musicapp.data.auth.UserManager
 import com.example.musicapp.data.history.PlayHistoryManager
 import com.example.musicapp.data.history.PlayedSongRecord
 import com.example.musicapp.data.network.SongInfo
+import com.example.musicapp.ui.components.ClickableArtistText
+import com.example.musicapp.ui.components.TrackArtwork
 import com.example.musicapp.ui.main.MainScreenViewModel
 import com.example.musicapp.ui.navigation.Screen
 import com.example.musicapp.ui.player.PlayerOptionsSheet
@@ -157,6 +159,7 @@ fun RecentsScreen(
                         RecentTrackRow(
                             record = rec,
                             onPlay = { viewModel?.playSong(song) },
+                            onArtistClick = onNavigate?.let { nav -> { artist -> nav(Screen.Artist(artist)) } },
                             onOptions = { selectedSongForOptions = song }
                         )
                     }
@@ -171,6 +174,7 @@ fun RecentsScreen(
                         RecentTrackRow(
                             record = rec,
                             onPlay = { viewModel?.playSong(song) },
+                            onArtistClick = onNavigate?.let { nav -> { artist -> nav(Screen.Artist(artist)) } },
                             onOptions = { selectedSongForOptions = song }
                         )
                     }
@@ -185,6 +189,7 @@ fun RecentsScreen(
                         RecentTrackRow(
                             record = rec,
                             onPlay = { viewModel?.playSong(song) },
+                            onArtistClick = onNavigate?.let { nav -> { artist -> nav(Screen.Artist(artist)) } },
                             onOptions = { selectedSongForOptions = song }
                         )
                     }
@@ -230,6 +235,7 @@ private fun SectionHeader(title: String) {
 private fun RecentTrackRow(
     record: PlayedSongRecord,
     onPlay: () -> Unit,
+    onArtistClick: ((String) -> Unit)? = null,
     onOptions: () -> Unit
 ) {
     val relativeTime = remember(record.playedAtMs) {
@@ -248,7 +254,7 @@ private fun RecentTrackRow(
             .padding(horizontal = 16.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        AsyncImage(
+        TrackArtwork(
             model = record.albumArtUrl,
             contentDescription = null,
             contentScale = ContentScale.Crop,
@@ -269,12 +275,12 @@ private fun RecentTrackRow(
                 overflow = TextOverflow.Ellipsis
             )
             Spacer(modifier = Modifier.height(2.dp))
-            Text(
-                text = "${record.artist} • $relativeTime",
+            ClickableArtistText(
+                artistText = record.artist,
+                suffix = " • $relativeTime",
+                onArtistClick = onArtistClick,
                 style = MaterialTheme.typography.bodySmall,
-                color = Color(0xFFA0A0A0),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+                color = Color(0xFFA0A0A0)
             )
         }
 

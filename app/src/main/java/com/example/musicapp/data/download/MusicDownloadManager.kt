@@ -84,6 +84,9 @@ class MusicDownloadManager private constructor(private val context: Context) {
 
     init {
         loadCatalog()
+        scope.launch {
+            com.example.musicapp.data.cache.ArtworkCache.backfillDownloads(context, _downloadedSongs.value)
+        }
     }
 
     private fun readCatalog(file: File): List<DownloadedTrack>? {
@@ -202,6 +205,9 @@ class MusicDownloadManager private constructor(private val context: Context) {
                 albumName = song.albumName,
                 durationSeconds = song.durationSeconds
             )
+            runCatching {
+                com.example.musicapp.data.cache.ArtworkCache.saveForDownload(context, song.videoId, song.albumArtUrl)
+            }
             _downloadedSongs.update { list -> list.filter { it.videoId != song.videoId } + downloadedTrack }
             saveCatalog()
             updateState(song.videoId, DownloadStatus.Downloaded(targetFile.absolutePath))
@@ -306,6 +312,7 @@ class MusicDownloadManager private constructor(private val context: Context) {
         scope.launch {
             val track = _downloadedSongs.value.find { it.videoId == videoId } ?: return@launch
             File(track.localFilePath).delete()
+            com.example.musicapp.data.cache.ArtworkCache.deleteForDownload(context, videoId)
             _downloadedSongs.update { list -> list.filter { it.videoId != videoId } }
             saveCatalog()
             updateState(videoId, DownloadStatus.NotDownloaded)

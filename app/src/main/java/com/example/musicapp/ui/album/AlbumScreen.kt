@@ -35,6 +35,8 @@ fun AlbumScreen(
         viewModel = viewModel,
         onBack = onBack,
         onNavigate = onNavigate,
-        numbered = true
+        numbered = true,
+        artistName = screen.artist,
+        yearSuffix = year
     )
 }

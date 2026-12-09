@@ -50,7 +50,9 @@ fun TrackListPage(
     onNavigate: (Screen) -> Unit,
     reason: String = "",
     emptyMessage: String = "Nothing to play here right now. Check your connection and try again.",
-    numbered: Boolean = false
+    numbered: Boolean = false,
+    artistName: String = "",
+    yearSuffix: String = ""
 ) {
     val context = LocalContext.current
     val settings = remember { SettingsManager.getInstance(context) }
@@ -78,7 +80,17 @@ fun TrackListPage(
                     }
                     Spacer(Modifier.height(18.dp))
                     Text(title, color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.ExtraBold)
-                    if (subtitle.isNotBlank()) Text(subtitle, color = Color(0xFFCBD5E1), fontSize = 14.sp)
+                    if (artistName.isNotBlank()) {
+                        ClickableArtistText(
+                            artistText = artistName,
+                            onArtistClick = { onNavigate(Screen.Artist(it)) },
+                            style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold),
+                            color = Color(0xFFCBD5E1),
+                            suffix = if (yearSuffix.isNotBlank()) " • $yearSuffix" else ""
+                        )
+                    } else if (subtitle.isNotBlank()) {
+                        Text(subtitle, color = Color(0xFFCBD5E1), fontSize = 14.sp)
+                    }
                     if (reason.isNotBlank()) Text(reason, color = Color(0xFF94A3B8), fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp))
                     Spacer(Modifier.height(14.dp))
                     val list = songs.orEmpty()
@@ -131,7 +143,8 @@ fun TrackListPage(
                         onClick = { viewModel.playSong(song, songs) },
                         onMore = { optionsFor = song },
                         accent = accent,
-                        index = if (numbered) i + 1 else null
+                        index = if (numbered) i + 1 else null,
+                        onArtistClick = { artist -> onNavigate(Screen.Artist(artist)) }
                     )
                     if (song.isEpisode && song.description.isNotBlank()) {
                         Text(song.description, color = Color(0xFF94A3B8), fontSize = 12.sp, maxLines = 3, modifier = Modifier.padding(bottom = 8.dp))

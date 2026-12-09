@@ -16,20 +16,26 @@ import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.session.CommandButton
 import androidx.media3.session.LibraryResult
+import androidx.media3.session.MediaConstants
 import androidx.media3.session.MediaLibraryService
 import androidx.media3.session.MediaSession
 import androidx.media3.session.SessionCommand
 import androidx.media3.session.SessionResult
+import com.example.musicapp.R
 import com.example.musicapp.audio.SoundEngine
 import com.example.musicapp.data.DefaultDataRepository
 import com.example.musicapp.data.auth.UserManager
 import com.example.musicapp.data.cache.MediaCacheProvider
+import com.example.musicapp.data.download.MusicDownloadManager
 import com.example.musicapp.data.history.PlayHistoryManager
 import com.example.musicapp.data.network.SongInfo
+import com.example.musicapp.data.playlist.PlaylistManager
+import com.example.musicapp.data.recommend.RecommendationEngine
 import com.example.musicapp.data.settings.SettingsManager
 import com.google.common.collect.ImmutableList
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
+import com.google.common.util.concurrent.SettableFuture
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -80,6 +86,10 @@ class PlaybackService : MediaLibraryService() {
         const val ACTION_SET_SHUFFLE = "rivara.SET_SHUFFLE"
         /** Switches the current song between audio and its music video ([EXTRA_VIDEO_ID]). */
         const val ACTION_SET_VIDEO = "rivara.SET_VIDEO"
+        const val ACTION_TOGGLE_LIKE = "rivara.TOGGLE_LIKE"
+        const val ACTION_TOGGLE_SHUFFLE = "rivara.TOGGLE_SHUFFLE"
+        const val ACTION_CYCLE_REPEAT = "rivara.CYCLE_REPEAT"
+        const val ACTION_START_RADIO = "rivara.START_RADIO"
         const val EXTRA_VIDEO_ID = "video_id"
         const val EXTRA_ENABLED = "enabled"
         const val EXTRA_SHUFFLE = "rivara_shuffle"
@@ -145,18 +155,24 @@ class PlaybackService : MediaLibraryService() {
         )
 
         createNotificationChannel()
-        setMediaNotificationProvider(
-            androidx.media3.session.DefaultMediaNotificationProvider.Builder(this).setChannelId("playback_channel").build()
-        )
+        val notificationProvider = androidx.media3.session.DefaultMediaNotificationProvider.Builder(this)
+            .setChannelId("playback_channel")
+            .build()
+            .apply { setSmallIcon(R.drawable.ic_rivara_notification) }
+        setMediaNotificationProvider(notificationProvider)
 
         session = MediaLibrarySession.Builder(this, exo, sessionCallback)
             .setSessionActivity(pendingIntent)
+            .setBitmapLoader(RivaraBitmapLoader(this))
+            .setMediaButtonPreferences(buildMediaButtonPreferences())
             .build()
 
         AutoplaySource.provider = { ctx, seeds, exclude, count ->
-            com.example.musicapp.data.recommend.RecommendationEngine.getInstance(ctx).radioContinuation(seeds, exclude, count)
+            RecommendationEngine.getInstance(ctx).radioContinuation(seeds, exclude, count)
         }
         restoreQueue(exo)
+        refreshMediaButtonPreferences()
+        observeLibraryForAuto()
         startTicker()
     }
 
@@ -180,14 +196,20 @@ class PlaybackService : MediaLibraryService() {
             val sessionCommands = MediaSession.ConnectionResult.DEFAULT_SESSION_AND_LIBRARY_COMMANDS.buildUpon()
                 .add(SessionCommand(ACTION_SET_SHUFFLE, Bundle.EMPTY))
                 .add(SessionCommand(ACTION_SET_VIDEO, Bundle.EMPTY))
+                .add(SessionCommand(ACTION_TOGGLE_LIKE, Bundle.EMPTY))
+                .add(SessionCommand(ACTION_TOGGLE_SHUFFLE, Bundle.EMPTY))
+                .add(SessionCommand(ACTION_CYCLE_REPEAT, Bundle.EMPTY))
+                .add(SessionCommand(ACTION_START_RADIO, Bundle.EMPTY))
                 .build()
             return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
                 .setAvailableSessionCommands(sessionCommands)
+                .setMediaButtonPreferences(buildMediaButtonPreferences())
                 .build()
         }
 
         override fun onPostConnect(session: MediaSession, controller: MediaSession.ControllerInfo) {
             publishExtras()
+            refreshMediaButtonPreferences()
         }
 
         override fun onCustomCommand(
@@ -196,13 +218,31 @@ class PlaybackService : MediaLibraryService() {
             customCommand: SessionCommand,
             args: Bundle
         ): ListenableFuture<SessionResult> {
-            if (customCommand.customAction == ACTION_SET_SHUFFLE) {
-                setShuffle(args.getBoolean(EXTRA_ENABLED))
-                return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
-            }
-            if (customCommand.customAction == ACTION_SET_VIDEO) {
-                setVideo(args.getBoolean(EXTRA_ENABLED), args.getString(EXTRA_VIDEO_ID))
-                return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+            when (customCommand.customAction) {
+                ACTION_SET_SHUFFLE -> {
+                    setShuffle(args.getBoolean(EXTRA_ENABLED))
+                    return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+                }
+                ACTION_SET_VIDEO -> {
+                    setVideo(args.getBoolean(EXTRA_ENABLED), args.getString(EXTRA_VIDEO_ID))
+                    return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+                }
+                ACTION_TOGGLE_LIKE -> {
+                    toggleCurrentLike()
+                    return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+                }
+                ACTION_TOGGLE_SHUFFLE -> {
+                    setShuffle(!shuffleEnabled)
+                    return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+                }
+                ACTION_CYCLE_REPEAT -> {
+                    cycleRepeatMode()
+                    return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+                }
+                ACTION_START_RADIO -> {
+                    startCurrentSongRadio()
+                    return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+                }
             }
             return super.onCustomCommand(session, controller, customCommand, args)
         }
@@ -221,9 +261,10 @@ class PlaybackService : MediaLibraryService() {
         ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
             val saved = queueStore.load()
                 ?: return Futures.immediateFailedFuture(UnsupportedOperationException("Nothing to resume"))
+            player?.playlistMetadata = MediaMetadata.Builder().setTitle("Up Next").build()
             return Futures.immediateFuture(
                 MediaSession.MediaItemsWithStartPosition(
-                    saved.songs.map(TrackMediaItems::toMediaItem),
+                    saved.songs.map { TrackMediaItems.toMediaItem(it) },
                     saved.index.coerceIn(0, saved.songs.lastIndex),
                     saved.positionMs
                 )
@@ -235,7 +276,24 @@ class PlaybackService : MediaLibraryService() {
             session: MediaLibrarySession,
             browser: MediaSession.ControllerInfo,
             params: LibraryParams?
-        ): ListenableFuture<LibraryResult<MediaItem>> = Futures.immediateFuture(LibraryResult.ofItem(library.root(), params))
+        ): ListenableFuture<LibraryResult<MediaItem>> {
+            if (params?.isRecent == true) {
+                return Futures.immediateFuture(LibraryResult.ofItem(library.recentRoot(), params))
+            }
+            val rootExtras = Bundle(params?.extras ?: Bundle()).apply {
+                putInt(MediaConstants.EXTRAS_KEY_CONTENT_STYLE_BROWSABLE, MediaConstants.EXTRAS_VALUE_CONTENT_STYLE_GRID_ITEM)
+                putInt(MediaConstants.EXTRAS_KEY_CONTENT_STYLE_PLAYABLE, MediaConstants.EXTRAS_VALUE_CONTENT_STYLE_LIST_ITEM)
+                putBoolean(MediaConstants.EXTRAS_KEY_SLOT_RESERVATION_SEEK_TO_NEXT, true)
+                putBoolean(MediaConstants.EXTRAS_KEY_SLOT_RESERVATION_SEEK_TO_PREV, true)
+            }
+            val rootParams = LibraryParams.Builder()
+                .setRecent(params?.isRecent == true)
+                .setOffline(params?.isOffline == true)
+                .setSuggested(params?.isSuggested == true)
+                .setExtras(rootExtras)
+                .build()
+            return Futures.immediateFuture(LibraryResult.ofItem(library.root(), rootParams))
+        }
 
         override fun onGetChildren(
             session: MediaLibrarySession,
@@ -245,10 +303,16 @@ class PlaybackService : MediaLibraryService() {
             pageSize: Int,
             params: LibraryParams?
         ): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> {
-            val children = library.children(parentId)
-            val from = (page * pageSize).coerceAtMost(children.size)
-            val to = (from + pageSize).coerceAtMost(children.size)
-            return Futures.immediateFuture(LibraryResult.ofItemList(ImmutableList.copyOf(children.subList(from, to)), params))
+            if (library.isAsyncFolder(parentId)) {
+                val future = SettableFuture.create<LibraryResult<ImmutableList<MediaItem>>>()
+                scope.launch {
+                    val children = withContext(Dispatchers.IO) { library.childrenAsync(parentId) }
+                    future.set(LibraryResult.ofItemList(slicePage(children, page, pageSize), params))
+                }
+                return future
+            }
+            val children = library.childrenSync(parentId)
+            return Futures.immediateFuture(LibraryResult.ofItemList(slicePage(children, page, pageSize), params))
         }
 
         override fun onGetItem(
@@ -262,7 +326,42 @@ class PlaybackService : MediaLibraryService() {
             )
         }
 
-        // Tapping a song in Android Auto plays it in the context of its list.
+        override fun onSearch(
+            session: MediaLibrarySession,
+            browser: MediaSession.ControllerInfo,
+            query: String,
+            params: LibraryParams?
+        ): ListenableFuture<LibraryResult<Void>> {
+            val future = SettableFuture.create<LibraryResult<Void>>()
+            scope.launch {
+                val items = withContext(Dispatchers.IO) { library.search(query) }
+                session.notifySearchResultChanged(browser, query, items.size, params)
+                future.set(LibraryResult.ofVoid(params))
+            }
+            return future
+        }
+
+        override fun onGetSearchResult(
+            session: MediaLibrarySession,
+            browser: MediaSession.ControllerInfo,
+            query: String,
+            page: Int,
+            pageSize: Int,
+            params: LibraryParams?
+        ): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> {
+            val cached = library.cachedSearch(query)
+            if (cached.isNotEmpty()) {
+                return Futures.immediateFuture(LibraryResult.ofItemList(slicePage(cached, page, pageSize), params))
+            }
+            val future = SettableFuture.create<LibraryResult<ImmutableList<MediaItem>>>()
+            scope.launch {
+                val items = withContext(Dispatchers.IO) { library.search(query) }
+                future.set(LibraryResult.ofItemList(slicePage(items, page, pageSize), params))
+            }
+            return future
+        }
+
+        // Tapping a song or Shuffle Play in Android Auto plays it in the context of its list.
         override fun onSetMediaItems(
             mediaSession: MediaSession,
             controller: MediaSession.ControllerInfo,
@@ -271,14 +370,28 @@ class PlaybackService : MediaLibraryService() {
             startPositionMs: Long
         ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
             if (mediaItems.size == 1) {
-                library.playContext(mediaItems[0].mediaId)?.let { (songs, index) ->
+                library.playContext(mediaItems[0].mediaId)?.let { ctx ->
+                    shuffleEnabled = ctx.shuffle
+                    publishExtras()
+                    refreshMediaButtonPreferences()
+                    player?.playlistMetadata = MediaMetadata.Builder().setTitle(ctx.queueTitle).build()
                     return Futures.immediateFuture(
-                        MediaSession.MediaItemsWithStartPosition(songs.map(TrackMediaItems::toMediaItem), index, 0L)
+                        MediaSession.MediaItemsWithStartPosition(ctx.songs.map { TrackMediaItems.toMediaItem(it) }, ctx.index, 0L)
                     )
                 }
             }
+            if (player?.playlistMetadata?.title.isNullOrBlank()) {
+                player?.playlistMetadata = MediaMetadata.Builder().setTitle("Up Next").build()
+            }
             return super.onSetMediaItems(mediaSession, controller, mediaItems.map { rebuild(it) }.toMutableList(), startIndex, startPositionMs)
         }
+    }
+
+    private fun slicePage(items: List<MediaItem>, page: Int, pageSize: Int): ImmutableList<MediaItem> {
+        val safeSize = pageSize.coerceAtLeast(1)
+        val from = (page.coerceAtLeast(0) * safeSize).coerceAtMost(items.size)
+        val to = (from + safeSize).coerceAtMost(items.size)
+        return ImmutableList.copyOf(items.subList(from, to))
     }
 
     private fun rebuild(item: MediaItem): MediaItem =
@@ -343,6 +456,7 @@ class PlaybackService : MediaLibraryService() {
             recordPlay(mediaItem)
             maybeExtendWithAutoplay()
             followVideoMode(mediaItem)
+            refreshMediaButtonPreferences()
             saveQueue()
         }
 
@@ -353,7 +467,10 @@ class PlaybackService : MediaLibraryService() {
             }
         }
 
-        override fun onRepeatModeChanged(repeatMode: Int) = saveQueue()
+        override fun onRepeatModeChanged(repeatMode: Int) {
+            refreshMediaButtonPreferences()
+            saveQueue()
+        }
 
         override fun onPlayerError(error: PlaybackException) = recoverFromError(error)
     }
@@ -418,11 +535,138 @@ class PlaybackService : MediaLibraryService() {
         }
         shuffleEnabled = enabled
         publishExtras()
+        refreshMediaButtonPreferences()
         saveQueue()
     }
 
     private fun publishExtras() {
         session?.setSessionExtras(Bundle().apply { putBoolean(EXTRA_SHUFFLE, shuffleEnabled) })
+    }
+
+    // ---------------------------------------------------------------- Android Auto controls & live sync
+
+    private fun buildMediaButtonPreferences(): ImmutableList<CommandButton> {
+        val currentId = player?.currentMediaItem?.mediaId.orEmpty()
+        val liked = currentId.isNotBlank() && PlaylistManager.getInstance(this).isLiked(currentId)
+        val repeatMode = player?.repeatMode ?: Player.REPEAT_MODE_OFF
+
+        val shuffleBtn = CommandButton.Builder(
+            if (shuffleEnabled) CommandButton.ICON_SHUFFLE_ON else CommandButton.ICON_SHUFFLE_OFF
+        )
+            .setDisplayName(if (shuffleEnabled) "Shuffle on" else "Shuffle")
+            .setSessionCommand(SessionCommand(ACTION_TOGGLE_SHUFFLE, Bundle.EMPTY))
+            .setSlots(CommandButton.SLOT_BACK_SECONDARY)
+            .build()
+
+        val likeBtn = CommandButton.Builder(
+            if (liked) CommandButton.ICON_HEART_FILLED else CommandButton.ICON_HEART_UNFILLED
+        )
+            .setDisplayName(if (liked) "Liked" else "Like")
+            .setSessionCommand(SessionCommand(ACTION_TOGGLE_LIKE, Bundle.EMPTY))
+            .setSlots(CommandButton.SLOT_FORWARD_SECONDARY)
+            .build()
+
+        val repeatIcon = when (repeatMode) {
+            Player.REPEAT_MODE_ONE -> CommandButton.ICON_REPEAT_ONE
+            Player.REPEAT_MODE_ALL -> CommandButton.ICON_REPEAT_ALL
+            else -> CommandButton.ICON_REPEAT_OFF
+        }
+        val repeatLabel = when (repeatMode) {
+            Player.REPEAT_MODE_ONE -> "Repeat one"
+            Player.REPEAT_MODE_ALL -> "Repeat all"
+            else -> "Repeat off"
+        }
+        val repeatBtn = CommandButton.Builder(repeatIcon)
+            .setDisplayName(repeatLabel)
+            .setSessionCommand(SessionCommand(ACTION_CYCLE_REPEAT, Bundle.EMPTY))
+            .setSlots(CommandButton.SLOT_OVERFLOW)
+            .build()
+
+        val radioBtn = CommandButton.Builder(CommandButton.ICON_RADIO)
+            .setDisplayName("Song Radio")
+            .setSessionCommand(SessionCommand(ACTION_START_RADIO, Bundle.EMPTY))
+            .setSlots(CommandButton.SLOT_OVERFLOW)
+            .build()
+
+        return ImmutableList.of(shuffleBtn, likeBtn, repeatBtn, radioBtn)
+    }
+
+    private fun refreshMediaButtonPreferences() {
+        val s = session ?: return
+        s.setMediaButtonPreferences(buildMediaButtonPreferences())
+    }
+
+    private fun toggleCurrentLike() {
+        val item = player?.currentMediaItem ?: return
+        val song = TrackMediaItems.toSong(item)
+        if (UserManager.getInstance(this).currentUser.value.isGuest) {
+            toast("Sign in to like songs")
+            return
+        }
+        val nowLiked = PlaylistManager.getInstance(this).toggleLike(song)
+        refreshMediaButtonPreferences()
+        toast(if (nowLiked) "Added to Liked Songs" else "Removed from Liked Songs")
+    }
+
+    private fun cycleRepeatMode() {
+        val p = player ?: return
+        val next = when (p.repeatMode) {
+            Player.REPEAT_MODE_OFF -> Player.REPEAT_MODE_ALL
+            Player.REPEAT_MODE_ALL -> Player.REPEAT_MODE_ONE
+            else -> Player.REPEAT_MODE_OFF
+        }
+        p.repeatMode = next
+        refreshMediaButtonPreferences()
+    }
+
+    private fun startCurrentSongRadio() {
+        val p = player ?: return
+        val current = p.currentMediaItem ?: return
+        val seed = TrackMediaItems.toSong(current)
+        if (SettingsManager.getInstance(this).offlineMode.value) {
+            toast("Song Radio requires an internet connection")
+            return
+        }
+        toast("Starting ${seed.title} Radio…")
+        scope.launch {
+            val radioSongs = withContext(Dispatchers.IO) {
+                runCatching { RecommendationEngine.getInstance(applicationContext).songRadio(seed, 25) }
+                    .getOrDefault(emptyList())
+            }.drop(1)
+            val activePlayer = player ?: return@launch
+            if (radioSongs.isEmpty()) {
+                toast("Couldn't load radio tracks")
+                return@launch
+            }
+            val idx = activePlayer.currentMediaItemIndex
+            if (idx >= 0 && idx + 1 < activePlayer.mediaItemCount) {
+                activePlayer.removeMediaItems(idx + 1, activePlayer.mediaItemCount)
+            }
+            activePlayer.addMediaItems(radioSongs.map { TrackMediaItems.toMediaItem(it) })
+            activePlayer.playlistMetadata = MediaMetadata.Builder().setTitle("${seed.title} Radio").build()
+            saveQueue()
+        }
+    }
+
+    private fun observeLibraryForAuto() {
+        val pm = PlaylistManager.getInstance(this)
+        val dm = MusicDownloadManager.getInstance(this)
+        scope.launch {
+            pm.likedSongs.collect { list ->
+                refreshMediaButtonPreferences()
+                session?.notifyChildrenChanged(MediaLibraryTree.LIKED, list.size, null)
+            }
+        }
+        scope.launch {
+            pm.playlists.collect { list ->
+                session?.notifyChildrenChanged(MediaLibraryTree.PLAYLISTS, list.size + 1, null)
+            }
+        }
+        scope.launch {
+            dm.downloadedSongs.collect { list ->
+                session?.notifyChildrenChanged(MediaLibraryTree.DOWNLOADED, list.size, null)
+            }
+        }
     }
 
     // ---------------------------------------------------------------- autoplay
@@ -443,7 +687,7 @@ class PlaybackService : MediaLibraryService() {
             }
             val current = player ?: return@launch
             if (more.isNotEmpty() && current.repeatMode == Player.REPEAT_MODE_OFF) {
-                current.addMediaItems(more.map(TrackMediaItems::toMediaItem))
+                current.addMediaItems(more.map { TrackMediaItems.toMediaItem(it) })
             }
         }
     }
@@ -543,7 +787,8 @@ class PlaybackService : MediaLibraryService() {
         shuffleEnabled = saved.shuffle
         unshuffledIds = saved.unshuffledIds
         p.repeatMode = saved.repeatMode
-        p.setMediaItems(saved.songs.map(TrackMediaItems::toMediaItem), saved.index.coerceIn(0, saved.songs.lastIndex), saved.positionMs)
+        p.playlistMetadata = MediaMetadata.Builder().setTitle("Up Next").build()
+        p.setMediaItems(saved.songs.map { TrackMediaItems.toMediaItem(it) }, saved.index.coerceIn(0, saved.songs.lastIndex), saved.positionMs)
         // Not prepared: nothing loads until the user presses play.
     }
 
