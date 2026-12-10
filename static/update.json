@@ -1,7 +1,7 @@
 {
-  "versionName": "3.0.2",
-  "versionCode": 44,
-  "minimumVersionCode": 44,
+  "versionName": "3.0.3",
+  "versionCode": 45,
+  "minimumVersionCode": 45,
   "apkUrl": "https://github.com/shubhthakkar06/Lumn/releases/latest/download/Lumn.apk",
   "releaseNotes": "Rivara 3.0.3: Android Auto upgrade (Rivara logo & theme, song/playlist thumbnails, live Queue tab & screen, Playlists/Downloads/Recent, Like/Shuffle/Repeat controls, Car output detection), tap any artist name to open their Artist page, offline thumbnails cached for downloaded songs, and launch animation fixed on rotation."
 }
