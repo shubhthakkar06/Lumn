@@ -502,10 +502,15 @@ fun PlaylistScreen(
                         // Download whole playlist button
                         IconButton(
                             onClick = {
-                                val songsToDownload = filteredSongs.ifEmpty { playlistSongs }
-                                Toast.makeText(context, "Downloading ${songsToDownload.size} tracks...", Toast.LENGTH_SHORT).show()
-                                songsToDownload.forEach { s ->
-                                    downloadManager.downloadSong(s)
+                                val songsToDownload = (filteredSongs.ifEmpty { playlistSongs })
+                                    .filterNot { downloadManager.isDownloaded(it.videoId) }
+                                if (songsToDownload.isEmpty()) {
+                                    Toast.makeText(context, "All songs are already downloaded", Toast.LENGTH_SHORT).show()
+                                } else {
+                                    Toast.makeText(context, "Downloading ${songsToDownload.size} tracks...", Toast.LENGTH_SHORT).show()
+                                    songsToDownload.forEach { s ->
+                                        downloadManager.downloadSong(s, notify = false)
+                                    }
                                 }
                             },
                             modifier = Modifier.size(24.dp)

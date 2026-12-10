@@ -14,8 +14,8 @@ android {
         applicationId = "com.example.musicapp"
         minSdk = 24
         targetSdk = 36
-        versionCode = 45
-        versionName = "3.0.3"
+        versionCode = 46
+        versionName = "3.0.4"
     }
 
     signingConfigs {

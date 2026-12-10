@@ -59,8 +59,12 @@ class MusicDownloadManager private constructor(private val context: Context) {
     // Bound simultaneous transfers so album downloads remain stable on mid-range phones.
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val okHttpClient = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(30, TimeUnit.SECONDS)
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(20, TimeUnit.SECONDS)
+        .callTimeout(120, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(true)
+        .followRedirects(true)
+        .followSslRedirects(true)
         .build()
     private val json = Json { ignoreUnknownKeys = true }
 
@@ -166,7 +170,7 @@ class MusicDownloadManager private constructor(private val context: Context) {
                     .setRequiredNetworkType(androidx.work.NetworkType.CONNECTED)
                     .build()
             )
-            .setBackoffCriteria(androidx.work.BackoffPolicy.EXPONENTIAL, 15, TimeUnit.SECONDS)
+            .setBackoffCriteria(androidx.work.BackoffPolicy.LINEAR, 5, TimeUnit.SECONDS)
             .addTag(WORK_TAG)
             .build()
         androidx.work.WorkManager.getInstance(context)
@@ -181,9 +185,8 @@ class MusicDownloadManager private constructor(private val context: Context) {
         val tempFile = File(downloadsDir, "${safeName(song.videoId)}.tmp")
         try {
             val repository = com.example.musicapp.data.DefaultDataRepository(context)
-            val result = download(song, tempFile) { track ->
-                repository.getDownloadStreamUrl(track.videoId, track.title, track.artist, track.durationSeconds)
-            }
+            val result = copyFromPlayerCache(song.videoId, tempFile)
+                ?: download(song, tempFile, repository)
             if (result == null) {
                 updateState(song.videoId, DownloadStatus.Downloading(0.02f))
                 return Outcome.FAILED
@@ -231,35 +234,200 @@ class MusicDownloadManager private constructor(private val context: Context) {
         if (notify) toast("Couldn't download \"${song.title}\". Please try again.")
     }
 
+    internal fun resetStateIfNotDownloaded(videoId: String) {
+        if (!isDownloaded(videoId)) {
+            updateState(videoId, DownloadStatus.NotDownloaded)
+        }
+    }
+
+    /** If this track is already completely cached from playback, copy it to disk in milliseconds. */
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+    private fun copyFromPlayerCache(videoId: String, tempFile: File): Pair<String, Long>? = runCatching {
+        val cache = com.example.musicapp.data.cache.MediaCacheProvider.getSimpleCache(context)
+        val length = androidx.media3.datasource.cache.ContentMetadata.getContentLength(cache.getContentMetadata(videoId))
+        if (length < MIN_AUDIO_BYTES || !cache.isCached(videoId, 0, length)) return@runCatching null
+
+        val source = androidx.media3.datasource.cache.CacheDataSource.Factory()
+            .setCache(cache)
+            .setUpstreamDataSourceFactory(androidx.media3.datasource.PlaceholderDataSource.FACTORY)
+            .createDataSource()
+        val spec = androidx.media3.datasource.DataSpec.Builder()
+            .setUri("https://cache.rivara.invalid/$videoId")
+            .setKey(videoId)
+            .build()
+        var total = 0L
+        try {
+            source.open(spec)
+            FileOutputStream(tempFile).buffered(64 * 1024).use { out ->
+                val buf = ByteArray(64 * 1024)
+                while (true) {
+                    val read = source.read(buf, 0, buf.size)
+                    if (read == -1) break
+                    out.write(buf, 0, read)
+                    total += read
+                }
+            }
+        } finally {
+            runCatching { source.close() }
+        }
+        if (total < MIN_AUDIO_BYTES) {
+            tempFile.delete()
+            return@runCatching null
+        }
+        sniffExtension(tempFile) to total
+    }.getOrNull()
+
+    private fun sniffExtension(file: File): String = MusicDownloadManager.sniffExtension(file)
+
     /**
-     * Downloads into [tempFile]. Returns the file extension and size, or null when no source
-     * produced real audio. A freshly resolved URL is tried first: URLs stored on a song may
-     * have expired, and the song's own URL is only a last resort.
+     * Downloads into [tempFile]. Tries the fastest healthy source first and immediately falls back
+     * to alternate providers in the same attempt if the primary URL fails or returns 403/404.
      */
     private suspend fun download(
         song: SongInfo,
         tempFile: File,
-        streamUrlProvider: suspend (SongInfo) -> String?
+        repository: com.example.musicapp.data.DefaultDataRepository
     ): Pair<String, Long>? {
-        val candidates = buildList {
-            runCatching { streamUrlProvider(song) }.getOrNull()?.let { add(it) }
-            song.audioStreamUrl?.takeIf { it.startsWith("http") }?.let { add(it) }
-        }.distinct()
+        val tried = mutableSetOf<String>()
+        val episodeUrl = song.audioStreamUrl?.takeIf { song.isEpisode && it.startsWith("http") }
 
-        for (url in candidates) {
-            if (url.startsWith("file://")) continue
-            val request = Request.Builder()
-                .url(url)
-                .header("User-Agent", "Mozilla/5.0 (Linux; Android 14; SM-S928B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36")
-                .header("Accept", "*/*")
-                .build()
-            val outcome = runCatching {
-                okHttpClient.newCall(request).execute().use { response -> writeAudio(song.videoId, response, tempFile) }
-            }.getOrNull()
+        suspend fun tryUrl(url: String?): Pair<String, Long>? {
+            if (url.isNullOrBlank() || url.startsWith("file://") || !tried.add(url)) return null
+            val outcome = if (url.contains("googlevideo.com", ignoreCase = true)) {
+                downloadRangeChunked(song.videoId, url, tempFile)
+            } else {
+                downloadSingle(song.videoId, url, tempFile)
+            }
             if (outcome != null) return outcome
             tempFile.delete()
+            return null
         }
+
+        // 1. Podcast enclosures are direct permanent MP3 links; skip music catalog searches.
+        tryUrl(episodeUrl)?.let { return it }
+
+        // 2. Primary resolved stream at user's download quality.
+        val primary = runCatching {
+            repository.getDownloadStreamUrl(song.videoId, song.title, song.artist, song.durationSeconds)
+        }.getOrNull()
+        tryUrl(primary)?.let { return it }
+
+        // 3. Immediate fallback provider (e.g. Saavn <-> YouTube) without waiting for WorkManager backoff.
+        val fallback = runCatching {
+            repository.getFallbackStreamUrl(song.videoId, song.title, song.artist, song.durationSeconds)
+        }.getOrNull()
+        tryUrl(fallback)?.let { return it }
+
+        // 4. Last resort: any HTTP URL attached directly to the SongInfo object.
+        tryUrl(song.audioStreamUrl?.takeIf { it.startsWith("http") })?.let { return it }
         return null
+    }
+
+    private fun downloadSingle(videoId: String, url: String, tempFile: File): Pair<String, Long>? {
+        val ua = if (url.contains("googlevideo.com", ignoreCase = true)) DESKTOP_UA else MOBILE_UA
+        val request = Request.Builder()
+            .url(url)
+            .header("User-Agent", ua)
+            .header("Accept", "*/*")
+            .build()
+        return runCatching {
+            okHttpClient.newCall(request).execute().use { response -> writeAudio(videoId, response, tempFile) }
+        }.getOrNull()
+    }
+
+    /** Fetches YouTube streams in 512 KB Range chunks to avoid single-stream throttling. */
+    private fun downloadRangeChunked(videoId: String, url: String, tempFile: File): Pair<String, Long>? {
+        var offset = 0L
+        var totalLength = -1L
+        var contentType = ""
+        var lastProgress = 0f
+        var lastUpdateMs = 0L
+
+        return runCatching {
+            FileOutputStream(tempFile).buffered(64 * 1024).use { output ->
+                val buffer = ByteArray(64 * 1024)
+                while (totalLength < 0 || offset < totalLength) {
+                    val end = if (totalLength > 0) minOf(offset + RANGE_CHUNK_BYTES - 1, totalLength - 1) else offset + RANGE_CHUNK_BYTES - 1
+                    val request = Request.Builder()
+                        .url(url)
+                        .header("User-Agent", DESKTOP_UA)
+                        .header("Accept", "*/*")
+                        .header("Range", "bytes=$offset-$end")
+                        .build()
+                    val chunkResult = okHttpClient.newCall(request).execute().use { response ->
+                        if (response.code == 416 && offset >= MIN_AUDIO_BYTES) return@use true
+                        if (!response.isSuccessful) return@runCatching null
+                        val body = response.body ?: return@runCatching null
+                        val ct = body.contentType()?.let { "${it.type}/${it.subtype}" }.orEmpty().lowercase()
+                        if (ct.startsWith("text/") || ct.contains("json") || ct.contains("xml")) return@runCatching null
+                        if (contentType.isBlank()) contentType = ct
+
+                        if (response.code == 200 && offset == 0L) {
+                            // Server ignored Range and sent full file at once.
+                            val fullLen = body.contentLength()
+                            body.byteStream().use { input ->
+                                while (true) {
+                                    val read = input.read(buffer)
+                                    if (read == -1) break
+                                    output.write(buffer, 0, read)
+                                    offset += read
+                                    if (fullLen > 0) {
+                                        val progress = (offset.toFloat() / fullLen).coerceIn(0f, 1f)
+                                        val now = System.currentTimeMillis()
+                                        if (progress - lastProgress >= 0.03f || now - lastUpdateMs > 250) {
+                                            lastProgress = progress
+                                            lastUpdateMs = now
+                                            updateState(videoId, DownloadStatus.Downloading(progress))
+                                        }
+                                    }
+                                }
+                            }
+                            if (fullLen > 0 && offset < fullLen) return@runCatching null
+                            return@use true
+                        }
+
+                        if (totalLength < 0) {
+                            val cr = response.header("Content-Range")
+                            val parsedTotal = cr?.substringAfter('/', "")?.toLongOrNull()
+                            if (parsedTotal != null && parsedTotal > 0) {
+                                totalLength = parsedTotal
+                            } else {
+                                val len = body.contentLength()
+                                // A shorter-than-requested chunk implies we just hit the end of the stream.
+                                if (len in 1 until RANGE_CHUNK_BYTES) totalLength = offset + len
+                            }
+                        }
+
+                        var chunkRead = 0L
+                        body.byteStream().use { input ->
+                            while (true) {
+                                val read = input.read(buffer)
+                                if (read == -1) break
+                                output.write(buffer, 0, read)
+                                offset += read
+                                chunkRead += read
+                                if (totalLength > 0) {
+                                    val progress = (offset.toFloat() / totalLength).coerceIn(0f, 1f)
+                                    val now = System.currentTimeMillis()
+                                    if (progress - lastProgress >= 0.03f || now - lastUpdateMs > 250) {
+                                        lastProgress = progress
+                                        lastUpdateMs = now
+                                        updateState(videoId, DownloadStatus.Downloading(progress))
+                                    }
+                                }
+                            }
+                        }
+                        if (chunkRead == 0L) return@runCatching null
+                        if (totalLength < 0 && chunkRead < RANGE_CHUNK_BYTES) totalLength = offset
+                        false
+                    }
+                    if (chunkResult) break // completed via 200 OK full response
+                }
+            }
+            if (totalLength > 0 && offset < totalLength) return@runCatching null
+            if (offset < MIN_AUDIO_BYTES) return@runCatching null
+            extensionFor(contentType) to offset
+        }.getOrNull()
     }
 
     private fun writeAudio(videoId: String, response: Response, tempFile: File): Pair<String, Long>? {
@@ -298,13 +466,7 @@ class MusicDownloadManager private constructor(private val context: Context) {
         return extensionFor(contentType) to total
     }
 
-    private fun extensionFor(contentType: String): String = when {
-        contentType.contains("mpeg") || contentType.contains("mp3") -> "mp3"
-        contentType.contains("webm") -> "webm"
-        contentType.contains("ogg") || contentType.contains("opus") -> "ogg"
-        contentType.contains("aac") -> "aac"
-        else -> "m4a"
-    }
+    private fun extensionFor(contentType: String): String = MusicDownloadManager.extensionFor(contentType)
 
     private fun safeName(videoId: String): String = videoId.replace(Regex("[^A-Za-z0-9_-]"), "_")
 
@@ -329,9 +491,37 @@ class MusicDownloadManager private constructor(private val context: Context) {
 
         /** Anything smaller than this is an error response or a truncated file, not a song. */
         private const val MIN_AUDIO_BYTES = 64 * 1024L
+        private const val RANGE_CHUNK_BYTES = 512 * 1024L
+        private const val MOBILE_UA =
+            "Mozilla/5.0 (Linux; Android 14; SM-S928B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
+        private const val DESKTOP_UA =
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
 
         @Volatile
         private var instance: MusicDownloadManager? = null
+
+        internal fun sniffExtension(file: File): String = runCatching {
+            val head = ByteArray(12)
+            file.inputStream().use { it.read(head) }
+            when {
+                head[0] == 0x1A.toByte() && head[1] == 0x45.toByte() && head[2] == 0xDF.toByte() && head[3] == 0xA3.toByte() -> "webm"
+                head[0] == 'O'.code.toByte() && head[1] == 'g'.code.toByte() && head[2] == 'g'.code.toByte() && head[3] == 'S'.code.toByte() -> "ogg"
+                (head[0] == 'I'.code.toByte() && head[1] == 'D'.code.toByte() && head[2] == '3'.code.toByte()) ||
+                    (head[0] == 0xFF.toByte() && (head[1].toInt() and 0xE0) == 0xE0) -> "mp3"
+                else -> "m4a"
+            }
+        }.getOrDefault("m4a")
+
+        internal fun extensionFor(contentType: String): String {
+            val ct = contentType.lowercase()
+            return when {
+                ct.contains("mpeg") || ct.contains("mp3") -> "mp3"
+                ct.contains("webm") -> "webm"
+                ct.contains("ogg") || ct.contains("opus") -> "ogg"
+                ct.contains("aac") -> "aac"
+                else -> "m4a"
+            }
+        }
 
         fun getInstance(context: Context): MusicDownloadManager {
             return instance ?: synchronized(this) {

@@ -240,7 +240,7 @@ class ProviderRouter(
 
         for (provider in providers) {
             try {
-                val timeoutMs = if (provider.name == "YouTube") 6000L else 3000L
+                val timeoutMs = if (provider.name == "YouTube") 10_000L else 4_500L
                 val result = withTimeoutOrNull(timeoutMs) {
                     provider.resolveStream(trackRef, title, artist, durationSeconds, quality)
                 }

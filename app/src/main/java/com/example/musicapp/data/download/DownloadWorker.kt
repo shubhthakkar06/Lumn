@@ -28,13 +28,18 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
         runCatching { setForeground(foregroundInfo(song.title)) }
 
         val manager = MusicDownloadManager.getInstance(applicationContext)
-        return when (manager.performDownload(song, notify = notify && runAttemptCount >= MAX_ATTEMPTS - 1)) {
-            MusicDownloadManager.Outcome.SUCCESS -> Result.success()
-            MusicDownloadManager.Outcome.ALREADY_DONE -> Result.success()
-            MusicDownloadManager.Outcome.FAILED -> if (runAttemptCount < MAX_ATTEMPTS - 1) Result.retry() else {
-                manager.markFailed(song, notify)
-                Result.failure()
+        return try {
+            when (manager.performDownload(song, notify = notify && runAttemptCount >= MAX_ATTEMPTS - 1)) {
+                MusicDownloadManager.Outcome.SUCCESS -> Result.success()
+                MusicDownloadManager.Outcome.ALREADY_DONE -> Result.success()
+                MusicDownloadManager.Outcome.FAILED -> if (runAttemptCount < MAX_ATTEMPTS - 1) Result.retry() else {
+                    manager.markFailed(song, notify)
+                    Result.failure()
+                }
             }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            manager.resetStateIfNotDownloaded(song.videoId)
+            throw e
         }
     }
 
@@ -65,7 +70,7 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
         const val KEY_NOTIFY = "notify"
         private const val CHANNEL_ID = "downloads"
         private const val NOTIFICATION_ID = 4107
-        private const val MAX_ATTEMPTS = 3
+        private const val MAX_ATTEMPTS = 2
         private val json = Json { ignoreUnknownKeys = true }
 
         fun encode(song: SongInfo): String = json.encodeToString(song.copy(audioStreamUrl = song.audioStreamUrl?.takeIf { song.isEpisode }))
