@@ -70,10 +70,19 @@ jobs:
           echo "code=$VERSION_CODE" >> "$GITHUB_OUTPUT"
 
       - name: Run unit tests
-        run: ./gradlew --no-daemon :core:test :app:testDebugUnitTest
+        run: ./gradlew --no-daemon --no-configuration-cache :core:test :app:testDebugUnitTest
+
+      - name: Upload test reports on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-test-reports
+          path: |
+            core/build/reports/tests
+            app/build/reports/tests
 
       - name: Build release APK
-        run: ./gradlew --no-daemon :app:assembleRelease
+        run: ./gradlew --no-daemon --no-configuration-cache :app:assembleRelease
 
       - name: Name release APK
         run: cp app/build/outputs/apk/release/app-release.apk "$RUNNER_TEMP/Lumn.apk"
@@ -113,7 +122,7 @@ jobs:
               # Kept for compatibility with pre-2.5.4 clients; new clients use versionCode
               # only and always present updates as optional.
               minimumVersionCode=version_code,
-              apkUrl="https://github.com/shubhthakkar06/Lumn/releases/latest/download/Lumn.apk",
+              apkUrl=f"https://github.com/shubhthakkar06/Lumn/releases/download/v{version_name}/Lumn.apk",
               releaseNotes=notes,
           )
           path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")

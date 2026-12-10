@@ -1,7 +1,7 @@
 {
-  "versionName": "3.0.4",
-  "versionCode": 46,
-  "minimumVersionCode": 46,
-  "apkUrl": "https://github.com/shubhthakkar06/Lumn/releases/latest/download/Lumn.apk",
-  "releaseNotes": "Rivara 3.0.4: Faster & more reliable offline downloads (instant player-cache copy, range-chunked YouTube transfers, immediate provider fallback, cleaner bulk playlist downloads), plus Android Auto Queue & Car detection, clickable artist names, offline thumbnails, and rotation splash fix."
+  "versionName": "3.0.3",
+  "versionCode": 45,
+  "minimumVersionCode": 45,
+  "apkUrl": "https://github.com/shubhthakkar06/Lumn/releases/download/v3.0.3/Lumn.apk",
+  "releaseNotes": "Rivara 3.0.5: Faster & more reliable offline downloads (instant player-cache copy, range-chunked YouTube transfers, immediate provider fallback, cleaner bulk playlist downloads), plus Android Auto Queue & Car detection, clickable artist names, offline thumbnails, and rotation splash fix."
 }
