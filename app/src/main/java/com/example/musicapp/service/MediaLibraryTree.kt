@@ -9,30 +9,33 @@ import androidx.media3.common.MediaMetadata
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.MediaConstants
 import com.example.musicapp.data.DefaultDataRepository
-import com.example.musicapp.data.artist.ArtistFollowManager
 import com.example.musicapp.data.auth.UserManager
-import com.example.musicapp.data.catalog.ArtistCatalog
 import com.example.musicapp.data.catalog.ShowRef
 import com.example.musicapp.data.catalog.Shows
 import com.example.musicapp.data.download.MusicDownloadManager
 import com.example.musicapp.data.history.PlayHistoryManager
 import com.example.musicapp.data.network.SongInfo
 import com.example.musicapp.data.playlist.PlaylistManager
-import com.example.musicapp.data.recommend.RecommendationEngine
 import com.example.musicapp.data.settings.SettingsManager
 import com.example.musicapp.data.shows.ShowFollowManager
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * Rich browse tree shown by Android Auto and other media browsers:
- * - Home (Jump Back In, Made for You mixes, Top Artists)
- * - Playlists (Liked Songs + every user playlist as visual artwork cards, with Shuffle Play)
+ * Browse tree shown by Android Auto and other media browsers:
+ * - Queue (live current playback queue; tapping jumps straight to that track)
+ * - Playlists (Liked Songs + every user playlist as visual cards, with Shuffle Play)
  * - Downloads (all offline songs, with Shuffle Downloads)
- * - Shows (followed podcasts & YouTube channels)
+ * - Recent (user's recently played songs + followed Shows, without unsolicited recommendations)
  * - Voice / keyboard Search across local downloads, playlists, and online catalog
  */
 @OptIn(UnstableApi::class)
-class MediaLibraryTree(private val context: Context) {
+class MediaLibraryTree(
+    private val context: Context,
+    private val queueProvider: () -> Pair<List<SongInfo>, Int> = {
+        val saved = QueueStore(context).load()
+        (saved?.songs.orEmpty()) to (saved?.index ?: 0)
+    }
+) {
     private val playlists get() = PlaylistManager.getInstance(context)
     private val downloads get() = MusicDownloadManager.getInstance(context)
     private val shows get() = ShowFollowManager.getInstance(context)
@@ -54,17 +57,17 @@ class MediaLibraryTree(private val context: Context) {
     )
 
     fun isAsyncFolder(parentId: String): Boolean =
-        parentId.startsWith(MIX_PREFIX) ||
-            parentId.startsWith(ARTIST_PREFIX) ||
-            parentId.startsWith(SHOW_PREFIX)
+        parentId.startsWith(SHOW_PREFIX)
 
     fun childrenSync(parentId: String): List<MediaItem> = when {
         parentId == ROOT -> listOf(
             folder(
-                id = HOME,
-                title = "Home",
-                type = MediaMetadata.MEDIA_TYPE_FOLDER_MIXED,
-                artworkUri = RivaraArtworkProvider.kindUri(RivaraArtworkProvider.KIND_HOME)
+                id = QUEUE,
+                title = "Queue",
+                type = MediaMetadata.MEDIA_TYPE_PLAYLIST,
+                artworkUri = queueProvider().first.firstOrNull { it.albumArtUrl.isNotBlank() }
+                    ?.let { RivaraArtworkProvider.uriFor(it.videoId, it.albumArtUrl, RivaraArtworkProvider.KIND_HOME) }
+                    ?: RivaraArtworkProvider.kindUri(RivaraArtworkProvider.KIND_HOME)
             ),
             folder(
                 id = PLAYLISTS,
@@ -81,22 +84,50 @@ class MediaLibraryTree(private val context: Context) {
                 artworkUri = RivaraArtworkProvider.kindUri(RivaraArtworkProvider.KIND_DOWNLOADS)
             ),
             folder(
-                id = SHOWS,
-                title = "Shows",
-                type = MediaMetadata.MEDIA_TYPE_FOLDER_PODCASTS,
-                artworkUri = RivaraArtworkProvider.kindUri(RivaraArtworkProvider.KIND_SHOWS)
+                id = RECENT,
+                title = "Recent",
+                type = MediaMetadata.MEDIA_TYPE_FOLDER_MIXED,
+                artworkUri = recentSongs().firstOrNull { it.albumArtUrl.isNotBlank() }
+                    ?.let { RivaraArtworkProvider.uriFor(it.videoId, it.albumArtUrl, RivaraArtworkProvider.KIND_HOME) }
+                    ?: RivaraArtworkProvider.kindUri(RivaraArtworkProvider.KIND_SHOWS)
             )
         )
 
         parentId == RECENT_ROOT -> {
-            val saved = QueueStore(context).load()?.let { q ->
-                listOfNotNull(q.songs.getOrNull(q.index))
-            }.orEmpty()
-            val recent = saved.ifEmpty { recentSongs().take(5) }
-            playable(RECENT, recent, includeShuffle = false)
+            val (qSongs, qIndex) = queueProvider()
+            val resume = listOfNotNull(qSongs.getOrNull(qIndex)).ifEmpty { recentSongs().take(5) }
+            playable(RECENT, resume, includeShuffle = false)
         }
 
-        parentId == HOME -> homeChildren()
+        parentId == QUEUE -> {
+            val (qSongs, qIndex) = queueProvider()
+            if (qSongs.isEmpty()) {
+                emptyList()
+            } else {
+                qSongs.take(200).mapIndexed { idx, song ->
+                    val prefix = if (idx == qIndex) "▶ " else ""
+                    val extras = Bundle().apply {
+                        if (downloads.isDownloaded(song.videoId)) {
+                            putLong(MediaConstants.EXTRAS_KEY_DOWNLOAD_STATUS, MediaConstants.EXTRAS_VALUE_STATUS_DOWNLOADED)
+                        }
+                        putString(
+                            MediaConstants.EXTRAS_KEY_CONTENT_STYLE_GROUP_TITLE,
+                            if (idx == qIndex) "Now Playing" else "Up Next"
+                        )
+                    }
+                    val base = TrackMediaItems.toMediaItem(song, extras)
+                    base.buildUpon()
+                        .setMediaId("$QUEUE_ITEM_PREFIX$idx$SEPARATOR${song.videoId}")
+                        .setMediaMetadata(
+                            base.mediaMetadata.buildUpon()
+                                .setTitle("$prefix${song.title}")
+                                .setDisplayTitle("$prefix${song.title}")
+                                .build()
+                        )
+                        .build()
+                }
+            }
+        }
 
         parentId == LIKED -> {
             val songs = playlists.likedSongs.value
@@ -104,10 +135,22 @@ class MediaLibraryTree(private val context: Context) {
             playable(LIKED, songs, includeShuffle = songs.size > 1)
         }
 
-        parentId == RECENT -> {
+        parentId == RECENT -> buildList {
+            val followedShows = shows.shows.value
+            if (followedShows.isNotEmpty()) {
+                add(
+                    folder(
+                        id = SHOWS,
+                        title = "Your Shows",
+                        subtitle = "${followedShows.size} followed",
+                        type = MediaMetadata.MEDIA_TYPE_FOLDER_PODCASTS,
+                        artworkUri = RivaraArtworkProvider.kindUri(RivaraArtworkProvider.KIND_SHOWS)
+                    )
+                )
+            }
             val songs = recentSongs()
             loadedLists[RECENT] = songs
-            playable(RECENT, songs, includeShuffle = songs.size > 1)
+            addAll(playable(RECENT, songs, includeShuffle = songs.size > 1))
         }
 
         parentId == DOWNLOADED -> {
@@ -173,85 +216,17 @@ class MediaLibraryTree(private val context: Context) {
 
     suspend fun childrenAsync(parentId: String): List<MediaItem> {
         if (!isAsyncFolder(parentId)) return childrenSync(parentId)
-        val songs: List<SongInfo> = when {
-            parentId.startsWith(MIX_PREFIX) -> {
-                val mixId = parentId.removePrefix(MIX_PREFIX)
-                runCatching { RecommendationEngine.getInstance(context).mixSongs(mixId) }.getOrDefault(emptyList())
-            }
-            parentId.startsWith(ARTIST_PREFIX) -> {
-                val artistName = parentId.removePrefix(ARTIST_PREFIX)
+        val songs: List<SongInfo> = if (parentId.startsWith(SHOW_PREFIX)) {
+            val showId = parentId.removePrefix(SHOW_PREFIX)
+            val followed = shows.shows.value.find { it.id == showId }
+            if (followed != null) {
                 runCatching {
-                    val ref = RecommendationEngine.getInstance(context).artist(artistName)
-                    ArtistCatalog.page(artistName, ref?.id, ref?.imageUrl.orEmpty())?.topSongs.orEmpty()
+                    Shows.detail(ShowRef(followed.id, followed.title, followed.author, followed.imageUrl))?.episodes.orEmpty()
                 }.getOrDefault(emptyList())
-            }
-            parentId.startsWith(SHOW_PREFIX) -> {
-                val showId = parentId.removePrefix(SHOW_PREFIX)
-                val followed = shows.shows.value.find { it.id == showId }
-                if (followed != null) {
-                    runCatching {
-                        Shows.detail(ShowRef(followed.id, followed.title, followed.author, followed.imageUrl))?.episodes.orEmpty()
-                    }.getOrDefault(emptyList())
-                } else emptyList()
-            }
-            else -> emptyList()
-        }
+            } else emptyList()
+        } else emptyList()
         if (songs.isNotEmpty()) loadedLists[parentId] = songs
         return playable(parentId, songs, includeShuffle = songs.size > 1)
-    }
-
-    private fun homeChildren(): List<MediaItem> = buildList {
-        val recent = recentSongs().take(8)
-        loadedLists[RECENT] = recent
-        recent.forEach { song ->
-            add(
-                playableItem(
-                    parent = RECENT,
-                    song = song,
-                    groupTitle = "Jump Back In"
-                )
-            )
-        }
-
-        val mixes = listOf(
-            Triple("${MIX_PREFIX}fresh", "Fresh Finds", "Picked from what you play most"),
-            Triple("${MIX_PREFIX}radar", "Release Radar", "New from artists you follow")
-        )
-        mixes.forEach { (id, title, subtitle) ->
-            add(
-                folder(
-                    id = id,
-                    title = title,
-                    subtitle = subtitle,
-                    type = MediaMetadata.MEDIA_TYPE_PLAYLIST,
-                    artworkUri = RivaraArtworkProvider.kindUri(RivaraArtworkProvider.KIND_RADIO),
-                    groupTitle = "Made for You"
-                )
-            )
-        }
-
-        val user = UserManager.getInstance(context).currentUser.value
-        val tasteArtists = runCatching { RecommendationEngine.getInstance(context).taste().topArtists }.getOrDefault(emptyList())
-        val followedArtists = ArtistFollowManager.getInstance(context).followedArtists.value
-        val artists = (followedArtists + tasteArtists + user.selectedArtists)
-            .map { it.trim() }
-            .filter { it.isNotBlank() }
-            .distinctBy { it.lowercase() }
-            .take(6)
-
-        artists.forEach { name ->
-            val display = name.replaceFirstChar { c -> c.uppercase() }
-            add(
-                folder(
-                    id = "$ARTIST_PREFIX$display",
-                    title = display,
-                    subtitle = "Top songs",
-                    type = MediaMetadata.MEDIA_TYPE_ARTIST,
-                    artworkUri = RivaraArtworkProvider.kindUri(RivaraArtworkProvider.KIND_DEFAULT),
-                    groupTitle = "Your Artists"
-                )
-            )
-        }
     }
 
     suspend fun search(query: String): List<MediaItem> {
@@ -289,11 +264,21 @@ class MediaLibraryTree(private val context: Context) {
         if (mediaId == RECENT_ROOT) return recentRoot()
         childrenSync(ROOT).firstOrNull { it.mediaId == mediaId }?.let { return it }
         childrenSync(PLAYLISTS).firstOrNull { it.mediaId == mediaId }?.let { return it }
-        childrenSync(HOME).firstOrNull { it.mediaId == mediaId }?.let { return it }
         childrenSync(SHOWS).firstOrNull { it.mediaId == mediaId }?.let { return it }
+        queueIndexFor(mediaId)?.let { idx ->
+            val song = queueProvider().first.getOrNull(idx) ?: return null
+            return TrackMediaItems.toMediaItem(song)
+        }
         val context = playContext(mediaId) ?: return null
         val song = context.songs.getOrNull(context.index) ?: return null
         return TrackMediaItems.toMediaItem(song)
+    }
+
+    /** Returns the queue index if [mediaId] came from the `Queue` tab (`qidx:<index>|<videoId>`). */
+    fun queueIndexFor(mediaId: String): Int? {
+        if (!mediaId.startsWith(QUEUE_ITEM_PREFIX)) return null
+        val raw = mediaId.removePrefix(QUEUE_ITEM_PREFIX).substringBefore(SEPARATOR, "")
+        return raw.toIntOrNull()
     }
 
     data class PlayContext(
@@ -311,6 +296,12 @@ class MediaLibraryTree(private val context: Context) {
             if (songs.isEmpty()) return null
             val shuffled = songs.shuffled()
             return PlayContext(shuffled, 0, queueTitleFor(parent), shuffle = true)
+        }
+        queueIndexFor(mediaId)?.let { idx ->
+            val (qSongs, _) = queueProvider()
+            if (idx in qSongs.indices) {
+                return PlayContext(qSongs, idx, "Queue")
+            }
         }
         val parent = mediaId.substringBefore(SEPARATOR, "")
         val videoId = mediaId.substringAfter(SEPARATOR, "")
@@ -333,12 +324,9 @@ class MediaLibraryTree(private val context: Context) {
         parent == RECENT -> "Recently Played"
         parent == DOWNLOADED -> "Downloads"
         parent.startsWith(PLAYLIST_PREFIX) -> playlists.getPlaylist(parent.removePrefix(PLAYLIST_PREFIX))?.name ?: "Playlist"
-        parent == "${MIX_PREFIX}fresh" -> "Fresh Finds"
-        parent == "${MIX_PREFIX}radar" -> "Release Radar"
-        parent.startsWith(ARTIST_PREFIX) -> parent.removePrefix(ARTIST_PREFIX)
         parent.startsWith(SHOW_PREFIX) -> shows.shows.value.find { it.id == parent.removePrefix(SHOW_PREFIX) }?.title ?: "Show"
         parent.startsWith(SEARCH_PREFIX) -> "Search Results"
-        else -> "Up Next"
+        else -> "Queue"
     }
 
     private fun recentSongs(): List<SongInfo> {
@@ -423,18 +411,17 @@ class MediaLibraryTree(private val context: Context) {
     companion object {
         const val ROOT = "root"
         const val RECENT_ROOT = "recent_root"
-        const val HOME = "home"
+        const val QUEUE = "queue"
         const val LIKED = "liked"
         const val RECENT = "recent"
         const val PLAYLISTS = "playlists"
         const val DOWNLOADED = "downloaded"
         const val SHOWS = "shows"
         const val PLAYLIST_PREFIX = "playlist:"
-        const val MIX_PREFIX = "mix:"
-        const val ARTIST_PREFIX = "artist:"
         const val SHOW_PREFIX = "show:"
         const val SEARCH_PREFIX = "search:"
         const val SHUFFLE_PREFIX = "shuffle:"
+        const val QUEUE_ITEM_PREFIX = "qidx:"
         private const val SEPARATOR = "|"
     }
 }

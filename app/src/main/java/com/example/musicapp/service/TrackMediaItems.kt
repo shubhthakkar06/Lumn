@@ -5,8 +5,7 @@ import android.os.Bundle
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import com.example.musicapp.data.network.SongInfo
-import kotlinx.serialization.encodeToString
-import kotlinx.serialization.json.Json
+import java.util.Collections
 
 /**
  * Converts songs to player items and back.
@@ -18,12 +17,26 @@ import kotlinx.serialization.json.Json
  */
 object TrackMediaItems {
     const val SCHEME = "rivara"
-    private const val EXTRA_SONG = "rivara_song_json"
-    private val json = Json { ignoreUnknownKeys = true }
+    private const val EXTRA_EPISODE = "rivara_ep"
+    private const val EXTRA_LANGUAGE = "rivara_lang"
+    private const val EXTRA_RELEASE_DATE = "rivara_date"
+
+    // Keeps full SongInfo in-process without bloating MediaMetadata.extras on every QueueItem
+    // (large playlists over MediaSessionCompat Binder have a strict 1 MB transaction limit).
+    private val songCache: MutableMap<String, SongInfo> = Collections.synchronizedMap(
+        object : LinkedHashMap<String, SongInfo>(256, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, SongInfo>?) = size > 1500
+        }
+    )
 
     fun toMediaItem(song: SongInfo): MediaItem = toMediaItem(song, null)
 
     fun toMediaItem(song: SongInfo, metadataExtras: Bundle?): MediaItem {
+        val stored = if (song.isEpisode) song else song.copy(audioStreamUrl = null)
+        if (song.videoId.isNotBlank()) {
+            songCache[song.videoId] = stored
+        }
+
         val uri = Uri.Builder()
             .scheme(SCHEME)
             .authority("track")
@@ -37,10 +50,11 @@ object TrackMediaItems {
             }
             .build()
 
-        val stored = if (song.isEpisode) song else song.copy(audioStreamUrl = null)
         val extras = Bundle().apply {
             if (metadataExtras != null) putAll(metadataExtras)
-            putString(EXTRA_SONG, json.encodeToString(stored))
+            if (song.isEpisode) putBoolean(EXTRA_EPISODE, true)
+            if (song.language.isNotBlank()) putString(EXTRA_LANGUAGE, song.language)
+            if (song.releaseDate.isNotBlank()) putString(EXTRA_RELEASE_DATE, song.releaseDate)
         }
         val artworkUri = RivaraArtworkProvider.uriFor(song.videoId, song.albumArtUrl)
         val metadata = MediaMetadata.Builder()
@@ -52,7 +66,7 @@ object TrackMediaItems {
             .setMediaType(if (song.isEpisode) MediaMetadata.MEDIA_TYPE_PODCAST_EPISODE else MediaMetadata.MEDIA_TYPE_MUSIC)
             .setIsPlayable(true)
             .setIsBrowsable(false)
-            .setExtras(extras)
+            .apply { if (!extras.isEmpty) setExtras(extras) }
             .setArtworkUri(artworkUri)
             .apply {
                 if (song.durationSeconds > 0L) setDurationMs(song.durationSeconds * 1000L)
@@ -118,24 +132,30 @@ object TrackMediaItems {
     }
 
     fun toSong(item: MediaItem): SongInfo {
-        item.mediaMetadata.extras?.getString(EXTRA_SONG)?.let { encoded ->
-            runCatching { return json.decodeFromString<SongInfo>(encoded) }
-        }
         val meta = item.mediaMetadata
         val uri = item.localConfiguration?.uri
+        val id = uri?.getQueryParameter("id")?.takeIf { it.isNotBlank() } ?: item.mediaId
+        songCache[id]?.let { cached ->
+            if (cached.title.isNotBlank()) return cached
+        }
         val artUri = meta.artworkUri
         val artUrl = when {
             artUri == null -> ""
             artUri.authority == RivaraArtworkProvider.AUTHORITY -> artUri.getQueryParameter("u").orEmpty()
             else -> artUri.toString()
         }
+        val extras = meta.extras
         return SongInfo(
-            videoId = item.mediaId,
+            videoId = id,
             title = meta.title?.toString().orEmpty(),
             artist = meta.artist?.toString().orEmpty(),
             albumArtUrl = artUrl,
+            audioStreamUrl = uri?.getQueryParameter("ep"),
             albumName = meta.albumTitle?.toString().orEmpty(),
-            durationSeconds = uri?.getQueryParameter("d")?.toLongOrNull() ?: 0L
+            durationSeconds = uri?.getQueryParameter("d")?.toLongOrNull() ?: 0L,
+            releaseDate = extras?.getString(EXTRA_RELEASE_DATE).orEmpty(),
+            isEpisode = extras?.getBoolean(EXTRA_EPISODE, false) == true,
+            language = extras?.getString(EXTRA_LANGUAGE).orEmpty()
         )
     }
 

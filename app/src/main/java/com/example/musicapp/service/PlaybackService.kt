@@ -89,10 +89,13 @@ class PlaybackService : MediaLibraryService() {
         const val ACTION_TOGGLE_LIKE = "rivara.TOGGLE_LIKE"
         const val ACTION_TOGGLE_SHUFFLE = "rivara.TOGGLE_SHUFFLE"
         const val ACTION_CYCLE_REPEAT = "rivara.CYCLE_REPEAT"
-        const val ACTION_START_RADIO = "rivara.START_RADIO"
         const val EXTRA_VIDEO_ID = "video_id"
         const val EXTRA_ENABLED = "enabled"
         const val EXTRA_SHUFFLE = "rivara_shuffle"
+
+        @Volatile
+        var isAndroidAutoConnected: Boolean = false
+            private set
 
         private var currentInstance: PlaybackService? = null
 
@@ -105,7 +108,7 @@ class PlaybackService : MediaLibraryService() {
         super.onCreate()
         currentInstance = this
         queueStore = QueueStore(this)
-        library = MediaLibraryTree(this)
+        library = MediaLibraryTree(this) { currentQueueSnapshot() }
 
         val cache = runCatching { MediaCacheProvider.getSimpleCache(this) }.getOrNull()
         val cachedFactory = runCatching { MediaCacheProvider.getCacheDataSourceFactory(this) }.getOrElse {
@@ -199,7 +202,6 @@ class PlaybackService : MediaLibraryService() {
                 .add(SessionCommand(ACTION_TOGGLE_LIKE, Bundle.EMPTY))
                 .add(SessionCommand(ACTION_TOGGLE_SHUFFLE, Bundle.EMPTY))
                 .add(SessionCommand(ACTION_CYCLE_REPEAT, Bundle.EMPTY))
-                .add(SessionCommand(ACTION_START_RADIO, Bundle.EMPTY))
                 .build()
             return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
                 .setAvailableSessionCommands(sessionCommands)
@@ -208,8 +210,13 @@ class PlaybackService : MediaLibraryService() {
         }
 
         override fun onPostConnect(session: MediaSession, controller: MediaSession.ControllerInfo) {
+            updateAutoConnectionState()
             publishExtras()
             refreshMediaButtonPreferences()
+        }
+
+        override fun onDisconnected(session: MediaSession, controller: MediaSession.ControllerInfo) {
+            updateAutoConnectionState()
         }
 
         override fun onCustomCommand(
@@ -237,10 +244,6 @@ class PlaybackService : MediaLibraryService() {
                 }
                 ACTION_CYCLE_REPEAT -> {
                     cycleRepeatMode()
-                    return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
-                }
-                ACTION_START_RADIO -> {
-                    startCurrentSongRadio()
                     return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
                 }
             }
@@ -370,7 +373,18 @@ class PlaybackService : MediaLibraryService() {
             startPositionMs: Long
         ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
             if (mediaItems.size == 1) {
-                library.playContext(mediaItems[0].mediaId)?.let { ctx ->
+                val mediaId = mediaItems[0].mediaId
+                library.queueIndexFor(mediaId)?.let { idx ->
+                    val p = player
+                    if (p != null && idx in 0 until p.mediaItemCount) {
+                        val existing = (0 until p.mediaItemCount).map { p.getMediaItemAt(it) }
+                        if (p.playlistMetadata.title.isNullOrBlank()) {
+                            p.playlistMetadata = MediaMetadata.Builder().setTitle("Queue").build()
+                        }
+                        return Futures.immediateFuture(MediaSession.MediaItemsWithStartPosition(existing, idx, 0L))
+                    }
+                }
+                library.playContext(mediaId)?.let { ctx ->
                     shuffleEnabled = ctx.shuffle
                     publishExtras()
                     refreshMediaButtonPreferences()
@@ -381,7 +395,7 @@ class PlaybackService : MediaLibraryService() {
                 }
             }
             if (player?.playlistMetadata?.title.isNullOrBlank()) {
-                player?.playlistMetadata = MediaMetadata.Builder().setTitle("Up Next").build()
+                player?.playlistMetadata = MediaMetadata.Builder().setTitle("Queue").build()
             }
             return super.onSetMediaItems(mediaSession, controller, mediaItems.map { rebuild(it) }.toMutableList(), startIndex, startPositionMs)
         }
@@ -457,12 +471,18 @@ class PlaybackService : MediaLibraryService() {
             maybeExtendWithAutoplay()
             followVideoMode(mediaItem)
             refreshMediaButtonPreferences()
+            notifyQueueChanged()
             saveQueue()
         }
 
         override fun onTimelineChanged(timeline: androidx.media3.common.Timeline, reason: Int) {
+            val p = player
+            if (p != null && p.mediaItemCount > 0 && p.playlistMetadata.title.isNullOrBlank()) {
+                p.playlistMetadata = MediaMetadata.Builder().setTitle("Queue").build()
+            }
             if (reason == Player.TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED) {
                 maybeExtendWithAutoplay()
+                notifyQueueChanged()
                 saveQueue()
             }
         }
@@ -540,7 +560,42 @@ class PlaybackService : MediaLibraryService() {
     }
 
     private fun publishExtras() {
-        session?.setSessionExtras(Bundle().apply { putBoolean(EXTRA_SHUFFLE, shuffleEnabled) })
+        session?.setSessionExtras(
+            Bundle().apply {
+                putBoolean(EXTRA_SHUFFLE, shuffleEnabled)
+                putBoolean(MediaConstants.EXTRAS_KEY_SLOT_RESERVATION_SEEK_TO_NEXT, true)
+                putBoolean(MediaConstants.EXTRAS_KEY_SLOT_RESERVATION_SEEK_TO_PREV, true)
+            }
+        )
+    }
+
+    private fun currentQueueSnapshot(): Pair<List<SongInfo>, Int> {
+        val p = player
+        if (p != null && p.mediaItemCount > 0) {
+            val songs = (0 until p.mediaItemCount).map { TrackMediaItems.toSong(p.getMediaItemAt(it)) }
+            return songs to p.currentMediaItemIndex.coerceAtLeast(0)
+        }
+        val saved = queueStore.load()
+        return (saved?.songs.orEmpty()) to (saved?.index ?: 0)
+    }
+
+    private fun notifyQueueChanged() {
+        val count = player?.mediaItemCount ?: 0
+        session?.notifyChildrenChanged(MediaLibraryTree.QUEUE, count, null)
+    }
+
+    private fun updateAutoConnectionState() {
+        val s = session
+        val auto = s?.connectedControllers?.any { controller ->
+            s.isAutomotiveController(controller) ||
+                s.isAutoCompanionController(controller) ||
+                controller.packageName.contains("gearhead", ignoreCase = true) ||
+                controller.packageName.contains("android.car", ignoreCase = true)
+        } == true
+        if (auto != isAndroidAutoConnected) {
+            isAndroidAutoConnected = auto
+            runCatching { com.example.musicapp.ui.util.AudioDeviceManager.getInstance(this).refreshDevices() }
+        }
     }
 
     // ---------------------------------------------------------------- Android Auto controls & live sync
@@ -582,13 +637,7 @@ class PlaybackService : MediaLibraryService() {
             .setSlots(CommandButton.SLOT_OVERFLOW)
             .build()
 
-        val radioBtn = CommandButton.Builder(CommandButton.ICON_RADIO)
-            .setDisplayName("Song Radio")
-            .setSessionCommand(SessionCommand(ACTION_START_RADIO, Bundle.EMPTY))
-            .setSlots(CommandButton.SLOT_OVERFLOW)
-            .build()
-
-        return ImmutableList.of(shuffleBtn, likeBtn, repeatBtn, radioBtn)
+        return ImmutableList.of(shuffleBtn, likeBtn, repeatBtn)
     }
 
     private fun refreshMediaButtonPreferences() {
@@ -619,35 +668,6 @@ class PlaybackService : MediaLibraryService() {
         refreshMediaButtonPreferences()
     }
 
-    private fun startCurrentSongRadio() {
-        val p = player ?: return
-        val current = p.currentMediaItem ?: return
-        val seed = TrackMediaItems.toSong(current)
-        if (SettingsManager.getInstance(this).offlineMode.value) {
-            toast("Song Radio requires an internet connection")
-            return
-        }
-        toast("Starting ${seed.title} Radio…")
-        scope.launch {
-            val radioSongs = withContext(Dispatchers.IO) {
-                runCatching { RecommendationEngine.getInstance(applicationContext).songRadio(seed, 25) }
-                    .getOrDefault(emptyList())
-            }.drop(1)
-            val activePlayer = player ?: return@launch
-            if (radioSongs.isEmpty()) {
-                toast("Couldn't load radio tracks")
-                return@launch
-            }
-            val idx = activePlayer.currentMediaItemIndex
-            if (idx >= 0 && idx + 1 < activePlayer.mediaItemCount) {
-                activePlayer.removeMediaItems(idx + 1, activePlayer.mediaItemCount)
-            }
-            activePlayer.addMediaItems(radioSongs.map { TrackMediaItems.toMediaItem(it) })
-            activePlayer.playlistMetadata = MediaMetadata.Builder().setTitle("${seed.title} Radio").build()
-            saveQueue()
-        }
-    }
-
     private fun observeLibraryForAuto() {
         val pm = PlaylistManager.getInstance(this)
         val dm = MusicDownloadManager.getInstance(this)
@@ -673,6 +693,7 @@ class PlaybackService : MediaLibraryService() {
 
     private fun maybeExtendWithAutoplay() {
         val p = player ?: return
+        if (isAndroidAutoConnected) return
         val settings = SettingsManager.getInstance(this)
         if (!settings.autoplay.value || settings.offlineMode.value) return
         if (p.repeatMode != Player.REPEAT_MODE_OFF || p.mediaItemCount == 0) return

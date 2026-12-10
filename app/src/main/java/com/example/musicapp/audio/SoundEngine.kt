@@ -76,6 +76,7 @@ class SoundEngine private constructor(private val context: Context) {
         val name = active.name
         val lower = name.lowercase()
         val kind = when (active.type) {
+            com.example.musicapp.ui.util.AudioDeviceType.CAR -> OutputKind.CAR
             com.example.musicapp.ui.util.AudioDeviceType.PHONE_SPEAKER -> {
                 val outputs = audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
                 if (outputs.any { it.type in EXTERNAL_TYPES }) OutputKind.EXTERNAL_SPEAKER else OutputKind.SPEAKER

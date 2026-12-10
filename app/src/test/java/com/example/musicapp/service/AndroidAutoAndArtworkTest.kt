@@ -55,7 +55,7 @@ class AndroidAutoAndArtworkTest {
 
         val tree = MediaLibraryTree(context)
         val rootChildren = tree.childrenSync(MediaLibraryTree.ROOT)
-        assertEquals(listOf("Home", "Playlists", "Downloads", "Shows"), rootChildren.map { it.mediaMetadata.title.toString() })
+        assertEquals(listOf("Queue", "Playlists", "Downloads", "Recent"), rootChildren.map { it.mediaMetadata.title.toString() })
 
         val plChildren = tree.childrenSync("${MediaLibraryTree.PLAYLIST_PREFIX}${pl.id}")
         assertEquals("Shuffle Play", plChildren.first().mediaMetadata.title.toString())
@@ -71,6 +71,13 @@ class AndroidAutoAndArtworkTest {
         assertNotNull(shuffleCtx)
         assertTrue(shuffleCtx!!.shuffle)
         assertEquals(2, shuffleCtx.songs.size)
+
+        val queueTree = MediaLibraryTree(context) { listOf(s1, s2) to 1 }
+        val queueChildren = queueTree.childrenSync(MediaLibraryTree.QUEUE)
+        assertEquals(2, queueChildren.size)
+        assertEquals("Track One", queueChildren[0].mediaMetadata.title.toString())
+        assertEquals("▶ Track Two", queueChildren[1].mediaMetadata.title.toString())
+        assertEquals(1, queueTree.queueIndexFor(queueChildren[1].mediaId))
     }
 
     @Test

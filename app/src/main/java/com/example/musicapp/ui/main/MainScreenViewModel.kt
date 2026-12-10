@@ -300,6 +300,7 @@ class MainScreenViewModel(private val dataRepository: DataRepository, private va
                 c.seekTo(startIndex, 0L)
             } else {
                 if (shuffle) setShuffleCommand(c, false)
+                c.playlistMetadata = androidx.media3.common.MediaMetadata.Builder().setTitle("Queue").build()
                 c.setMediaItems(effective.map(TrackMediaItems::toMediaItem), startIndex, 0L)
                 if (shuffle) setShuffleCommand(c, true)
             }

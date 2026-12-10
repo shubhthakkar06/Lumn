@@ -1,24 +1,33 @@
 package com.example.musicapp.ui.util
 
+import android.app.UiModeManager
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.res.Configuration
 import android.media.AudioAttributes
 import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
+import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bluetooth
+import androidx.compose.material.icons.filled.DirectionsCar
 import androidx.compose.material.icons.filled.Headphones
 import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.Speaker
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.core.content.ContextCompat
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 enum class AudioDeviceType {
+    CAR,
     PHONE_SPEAKER,
     WIRED_HEADSET,
     BLUETOOTH,
@@ -33,6 +42,7 @@ data class ConnectedAudioDevice(
 ) {
     val icon: ImageVector
         get() = when (type) {
+            AudioDeviceType.CAR -> Icons.Default.DirectionsCar
             AudioDeviceType.PHONE_SPEAKER -> Icons.Default.PhoneAndroid
             AudioDeviceType.WIRED_HEADSET -> Icons.Default.Headphones
             AudioDeviceType.BLUETOOTH -> Icons.Default.Bluetooth
@@ -43,11 +53,12 @@ data class ConnectedAudioDevice(
 /**
  * Media output picker. Each physical device appears once: a Bluetooth headset exposes a
  * music link (A2DP or LE Audio) and a phone-call link (SCO), and only the music link can
- * play music, so call links are never listed. Choosing a device pins the player to exactly
- * that output; "Automatic" hands routing back to Android.
+ * play music, so call links are never listed. Also detects Android Auto / Car Mode so the
+ * active output displays a car icon and switches Rivara Sound to Car tuning.
  */
 class AudioDeviceManager private constructor(private val context: Context) {
     private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+    private val uiModeManager = context.getSystemService(Context.UI_MODE_SERVICE) as? UiModeManager
 
     private val _devices = MutableStateFlow<List<ConnectedAudioDevice>>(emptyList())
     val devices: StateFlow<List<ConnectedAudioDevice>> = _devices.asStateFlow()
@@ -69,26 +80,84 @@ class AudioDeviceManager private constructor(private val context: Context) {
             override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) = refreshDevices()
             override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>?) = refreshDevices()
         }, Handler(Looper.getMainLooper()))
+
+        val carFilter = IntentFilter().apply {
+            addAction(UiModeManager.ACTION_ENTER_CAR_MODE)
+            addAction(UiModeManager.ACTION_EXIT_CAR_MODE)
+            addAction(ACTION_CAR_CONNECTION_UPDATED)
+        }
+        runCatching {
+            ContextCompat.registerReceiver(
+                context,
+                object : BroadcastReceiver() {
+                    override fun onReceive(ctx: Context?, intent: Intent?) = refreshDevices()
+                },
+                carFilter,
+                ContextCompat.RECEIVER_EXPORTED
+            )
+        }
     }
+
+    fun isAndroidAutoActive(): Boolean {
+        if (com.example.musicapp.service.PlaybackService.isAndroidAutoConnected) return true
+        if (uiModeManager?.currentModeType == Configuration.UI_MODE_TYPE_CAR) return true
+        return queryCarConnectionProvider()
+    }
+
+    private fun queryCarConnectionProvider(): Boolean = runCatching {
+        context.contentResolver.query(
+            Uri.parse("content://androidx.car.app.connection"),
+            arrayOf("CarConnectionState"),
+            null,
+            null,
+            null
+        )?.use { cursor ->
+            if (cursor.moveToFirst()) {
+                val idx = cursor.getColumnIndex("CarConnectionState")
+                idx >= 0 && cursor.getInt(idx) > 0
+            } else false
+        } ?: false
+    }.getOrDefault(false)
 
     fun refreshDevices() {
         val outputs = mediaOutputs()
-        val list = outputs.map { (id, info) ->
+        val rawList = outputs.map { (id, info) ->
             ConnectedAudioDevice(id, displayName(info), typeOf(info), isDefaultOrActive = false)
         }.sortedBy { order(it.type) }
+
+        val autoActive = isAndroidAutoActive()
+        val systemRouteId = systemMediaRoute(outputs) ?: rawList.firstOrNull()?.id ?: SPEAKER_ID
+        val systemRouteDevice = rawList.find { it.id == systemRouteId }
+
+        val list = if (autoActive) {
+            val carLabel = if (systemRouteDevice != null && systemRouteDevice.type != AudioDeviceType.PHONE_SPEAKER) {
+                "Android Auto • ${systemRouteDevice.name}"
+            } else {
+                "Android Auto"
+            }
+            listOf(ConnectedAudioDevice(CAR_ID, carLabel, AudioDeviceType.CAR, isDefaultOrActive = false)) + rawList
+        } else {
+            rawList
+        }
 
         // A pinned device that disconnected releases the pin, like Android itself does.
         if (pinnedId != null && list.none { it.id == pinnedId }) {
             pinnedId = null
             applyToPlayer()
         }
-        val active = pinnedId ?: systemMediaRoute(outputs) ?: list.firstOrNull()?.id ?: SPEAKER_ID
+        val active = pinnedId ?: if (autoActive) CAR_ID else systemRouteId
         _devices.value = list.map { it.copy(isDefaultOrActive = it.id == active) }
         _activeDeviceId.value = active
         onRouteChanged?.invoke()
     }
 
     fun selectDevice(deviceId: String) {
+        if (deviceId == CAR_ID) {
+            pinnedId = null
+            applyToPlayer()
+            refreshDevices()
+            return
+        }
         val outputs = mediaOutputs()
         // Picking what Android already routes to means "automatic"; no need to pin.
         pinnedId = if (deviceId == systemMediaRoute(outputs)) null else deviceId
@@ -145,6 +214,7 @@ class AudioDeviceManager private constructor(private val context: Context) {
     }
 
     private fun idFor(info: AudioDeviceInfo): String = when (typeOf(info)) {
+        AudioDeviceType.CAR -> CAR_ID
         AudioDeviceType.PHONE_SPEAKER -> SPEAKER_ID
         // A2DP and LE Audio links of one headset share its Bluetooth address.
         AudioDeviceType.BLUETOOTH -> "bt_" + info.address.ifBlank { info.productName.toString() }
@@ -156,6 +226,7 @@ class AudioDeviceManager private constructor(private val context: Context) {
         val product = info.productName?.toString().orEmpty().trim()
         val generic = product.isBlank() || product == Build.MODEL || product.equals("Android", true)
         return when (typeOf(info)) {
+            AudioDeviceType.CAR -> if (generic) "Android Auto" else product
             AudioDeviceType.PHONE_SPEAKER -> "This phone"
             AudioDeviceType.BLUETOOTH -> if (generic) "Bluetooth headphones" else product
             AudioDeviceType.WIRED_HEADSET -> if (generic) "Wired headphones" else product
@@ -167,7 +238,10 @@ class AudioDeviceManager private constructor(private val context: Context) {
         AudioDeviceInfo.TYPE_BUILTIN_SPEAKER -> AudioDeviceType.PHONE_SPEAKER
         AudioDeviceInfo.TYPE_WIRED_HEADSET, AudioDeviceInfo.TYPE_WIRED_HEADPHONES -> AudioDeviceType.WIRED_HEADSET
         AudioDeviceInfo.TYPE_USB_HEADSET, AudioDeviceInfo.TYPE_USB_DEVICE -> AudioDeviceType.USB_AUDIO
-        else -> AudioDeviceType.BLUETOOTH
+        else -> {
+            val product = info.productName?.toString().orEmpty().lowercase()
+            if (CAR_KEYWORDS.any { product.contains(it) }) AudioDeviceType.CAR else AudioDeviceType.BLUETOOTH
+        }
     }
 
     /** Within one physical device, prefer the classic music link over LE Audio. */
@@ -177,14 +251,23 @@ class AudioDeviceManager private constructor(private val context: Context) {
     }
 
     private fun order(type: AudioDeviceType): Int = when (type) {
-        AudioDeviceType.BLUETOOTH -> 0
-        AudioDeviceType.WIRED_HEADSET -> 1
-        AudioDeviceType.USB_AUDIO -> 2
-        AudioDeviceType.PHONE_SPEAKER -> 3
+        AudioDeviceType.CAR -> 0
+        AudioDeviceType.BLUETOOTH -> 1
+        AudioDeviceType.WIRED_HEADSET -> 2
+        AudioDeviceType.USB_AUDIO -> 3
+        AudioDeviceType.PHONE_SPEAKER -> 4
     }
 
     companion object {
         const val SPEAKER_ID = "phone_speaker"
+        const val CAR_ID = "android_auto"
+        private const val ACTION_CAR_CONNECTION_UPDATED = "androidx.car.app.connection.action.CAR_CONNECTION_UPDATED"
+
+        private val CAR_KEYWORDS = listOf(
+            "car", "auto", "sync", "uconnect", "mylink", "hands-free", "carplay",
+            "toyota", "honda", "bmw", "mercedes", "audi", "mazda", "nissan",
+            "hyundai", "kia", "ford", "chevy", "lexus", "porsche", "volvo", "subaru", "jeep"
+        )
 
         private val MEDIA_TYPES: Set<Int> = buildSet {
             add(AudioDeviceInfo.TYPE_BUILTIN_SPEAKER)
