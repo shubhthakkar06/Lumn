@@ -1,7 +1,7 @@
 {
-  "versionName": "3.0.5",
-  "versionCode": 47,
-  "minimumVersionCode": 47,
-  "apkUrl": "https://github.com/shubhthakkar06/Lumn/releases/download/v3.0.5/Lumn.apk",
+  "versionName": "3.0.6",
+  "versionCode": 48,
+  "minimumVersionCode": 48,
+  "apkUrl": "https://github.com/shubhthakkar06/Lumn/releases/download/v3.0.6/Lumn.apk",
   "releaseNotes": "Rivara 3.0.6: Studio 32-bit float Lossless sound engine with Sound Check & Clarity, Spotify-style continuous learning radio & suggested playlists, Android Auto queue/search/driving reliability upgrade, full-surface player scrolling & swipe-to-minimize, cleaner song row taps, and automatic background in-app updates."
 }
