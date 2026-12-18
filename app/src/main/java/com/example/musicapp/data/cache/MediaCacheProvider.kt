@@ -5,8 +5,8 @@ import androidx.media3.database.DatabaseProvider
 import androidx.media3.database.StandaloneDatabaseProvider
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DefaultDataSource
-import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.ResolvingDataSource
+import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
@@ -72,11 +72,25 @@ object MediaCacheProvider {
 
     fun getCacheDataSourceFactory(context: Context): DataSource.Factory {
         val cache = getSimpleCache(context)
-        val httpDataSourceFactory = DefaultHttpDataSource.Factory()
+        val httpClient = com.example.musicapp.data.network.OkHttpDownloader.SHARED_CLIENT
+            .newBuilder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val host = req.url.host
+                if (host.contains("googlevideo.com", ignoreCase = true)) {
+                    chain.proceed(
+                        req.newBuilder()
+                            .header("User-Agent", com.example.musicapp.data.network.OkHttpDownloader.DESKTOP_USER_AGENT)
+                            .header("Accept", "*/*")
+                            .build()
+                    )
+                } else {
+                    chain.proceed(req)
+                }
+            }
+            .build()
+        val httpDataSourceFactory = OkHttpDataSource.Factory(httpClient)
             .setUserAgent("Mozilla/5.0 (Linux; Android 14; Mobile)")
-            .setAllowCrossProtocolRedirects(true)
-            .setConnectTimeoutMs(10_000)
-            .setReadTimeoutMs(10_000)
 
         val upstreamFactory = DefaultDataSource.Factory(context.applicationContext, httpDataSourceFactory)
 

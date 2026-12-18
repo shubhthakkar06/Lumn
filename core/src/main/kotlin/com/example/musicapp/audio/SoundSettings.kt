@@ -13,6 +13,7 @@ enum class OutputKind(val label: String) {
 
 enum class SoundMode(val label: String, val blurb: String) {
     LOSSLESS_MASTER("Lossless Master", "32-bit float studio curve, Sound Check leveling & micro-detail air"),
+    SPATIAL_3D("3D Live Room", "Beat-synced 3D instrument placement around you; vocals & bass locked front"),
     SPATIAL_AUDIO("Spatial Audio", "Apple-style out-of-head binaural soundstage with warm sub-bass"),
     CINEMATIC("Cinematic 3D", "Wide, out-of-head sound with a real room around it"),
     CONCERT("Concert Hall", "Big hall ambience, like hearing it live"),
@@ -44,6 +45,8 @@ data class SoundSettings(
     val loudnessDb: Float = 0.5f,
     /** High-frequency harmonic air & micro-transient detail, 0..1. */
     val clarity: Float = 0.35f,
+    /** Beat-synchronized 3D room instrument stage motion (vocals & sub-bass anchored front), 0..1. */
+    val room3d: Float = 0.0f,
     /** Apple Sound Check-style automatic RMS loudness leveling across quiet and loud masters. */
     val soundCheck: Boolean = true,
     /** Tune automatically to the connected output (speaker, buds, car…). */
@@ -54,37 +57,42 @@ data class SoundSettings(
             SoundMode.LOSSLESS_MASTER -> SoundSettings(
                 mode = mode, bassDb = 1.8f, trebleDb = 1.5f, presenceDb = 0.6f,
                 width = 0.2f, space = 0.0f, surround = 0.35f, punch = 0.15f,
-                loudnessDb = 0f, clarity = 0.35f, soundCheck = true, adaptive = true
+                loudnessDb = 0f, clarity = 0.35f, room3d = 0f, soundCheck = true, adaptive = true
+            )
+            SoundMode.SPATIAL_3D -> SoundSettings(
+                mode = mode, bassDb = 2.8f, trebleDb = 2.2f, presenceDb = 1.2f,
+                width = 0.55f, space = 0.32f, surround = 0.72f, punch = 0.35f,
+                loudnessDb = 0.6f, clarity = 0.42f, room3d = 0.78f, soundCheck = true, adaptive = true
             )
             SoundMode.SPATIAL_AUDIO -> SoundSettings(
                 mode = mode, bassDb = 3.2f, trebleDb = 2.2f, presenceDb = 1.2f,
                 width = 0.65f, space = 0.35f, surround = 0.85f, punch = 0.35f,
-                loudnessDb = 0.8f, clarity = 0.4f, soundCheck = true, adaptive = true
+                loudnessDb = 0.8f, clarity = 0.4f, room3d = 0.30f, soundCheck = true, adaptive = true
             )
             SoundMode.CINEMATIC -> SoundSettings(
                 mode = mode, bassDb = 4f, trebleDb = 2.5f, presenceDb = 1f,
                 width = 0.45f, space = 0.4f, surround = 0.65f, punch = 0.45f,
-                loudnessDb = 1.5f, clarity = 0.3f, soundCheck = true, adaptive = true
+                loudnessDb = 1.5f, clarity = 0.3f, room3d = 0.20f, soundCheck = true, adaptive = true
             )
             SoundMode.CONCERT -> SoundSettings(
                 mode = mode, bassDb = 2f, trebleDb = 1.5f, presenceDb = 0.5f,
                 width = 0.35f, space = 0.85f, surround = 0.55f, punch = 0.3f,
-                loudnessDb = 1f, clarity = 0.2f, soundCheck = true, adaptive = true
+                loudnessDb = 1f, clarity = 0.2f, room3d = 0.25f, soundCheck = true, adaptive = true
             )
             SoundMode.DEEP_BASS -> SoundSettings(
                 mode = mode, bassDb = 8f, trebleDb = 1.5f, presenceDb = 0f,
                 width = 0.25f, space = 0.15f, surround = 0.4f, punch = 0.6f,
-                loudnessDb = 1f, clarity = 0.25f, soundCheck = true, adaptive = true
+                loudnessDb = 1f, clarity = 0.25f, room3d = 0f, soundCheck = true, adaptive = true
             )
             SoundMode.VOCAL -> SoundSettings(
                 mode = mode, bassDb = -1f, trebleDb = 2f, presenceDb = 4f,
                 width = 0.1f, space = 0.12f, surround = 0.35f, punch = 0.35f,
-                loudnessDb = 1f, clarity = 0.4f, soundCheck = true, adaptive = true
+                loudnessDb = 1f, clarity = 0.4f, room3d = 0f, soundCheck = true, adaptive = true
             )
             SoundMode.STUDIO -> SoundSettings(
                 mode = mode, bassDb = 0f, trebleDb = 0f, presenceDb = 0f,
                 width = 0f, space = 0f, surround = 0f, punch = 0f,
-                loudnessDb = 0f, clarity = 0f, soundCheck = false, adaptive = false
+                loudnessDb = 0f, clarity = 0f, room3d = 0f, soundCheck = false, adaptive = false
             )
             SoundMode.CUSTOM -> SoundSettings(mode)
         }
@@ -100,14 +108,15 @@ data class SoundSettings(
         var room = space
         var crossfeed = surround
         var detail = clarity
+        var stage3d = room3d
         if (adaptive) when (output) {
             OutputKind.SPEAKER -> {
-                // Tiny speakers distort on deep bass and sit centimetres apart.
                 bass = minOf(bass, 2.5f)
                 presence += 1.5f
                 w = minOf(w, 0.25f)
                 room *= 0.6f
                 crossfeed = 0f
+                stage3d *= 0.20f
             }
             OutputKind.EARBUDS -> {
                 treble -= 0.4f
@@ -120,13 +129,14 @@ data class SoundSettings(
                 presence += 1.2f
                 room *= 0.3f
                 crossfeed = 0f
+                stage3d *= 0.30f
             }
             OutputKind.EXTERNAL_SPEAKER -> {
                 crossfeed = 0f
                 room *= 0.65f
+                stage3d *= 0.35f
             }
         } else if (output == OutputKind.SPEAKER || output == OutputKind.CAR || output == OutputKind.EXTERNAL_SPEAKER) {
-            // Crossfeed only makes sense when each ear hears only one channel.
             crossfeed = 0f
         }
         return DspParams(
@@ -140,6 +150,7 @@ data class SoundSettings(
             punch = punch.coerceIn(0f, 1f),
             loudnessDb = loudnessDb.coerceIn(0f, 8f),
             clarity = detail.coerceIn(0f, 1f),
+            room3d = stage3d.coerceIn(0f, 1f),
             soundCheck = soundCheck
         )
     }
@@ -156,9 +167,10 @@ data class DspParams(
     val punch: Float,
     val loudnessDb: Float,
     val clarity: Float = 0f,
+    val room3d: Float = 0f,
     val soundCheck: Boolean = false
 ) {
     companion object {
-        val BYPASS = DspParams(false, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, false)
+        val BYPASS = DspParams(false, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, false)
     }
 }

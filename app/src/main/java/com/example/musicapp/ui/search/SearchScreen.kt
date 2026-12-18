@@ -99,7 +99,7 @@ fun SearchScreen(
     LaunchedEffect(searchQuery) {
         val q = searchQuery.trim()
         if (q.isBlank()) return@LaunchedEffect
-        kotlinx.coroutines.delay(400)
+        kotlinx.coroutines.delay(250)
         kotlinx.coroutines.coroutineScope {
             launch { artistResults = runCatching { com.example.musicapp.data.catalog.SaavnCatalog.searchArtists(q, 10) }.getOrDefault(emptyList()) }
             launch { albumResults = runCatching { com.example.musicapp.data.catalog.SaavnCatalog.searchAlbums(q, 12) }.getOrDefault(emptyList()) }

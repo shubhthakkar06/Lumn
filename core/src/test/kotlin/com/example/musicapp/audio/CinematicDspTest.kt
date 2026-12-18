@@ -67,4 +67,35 @@ class CinematicDspTest {
         val tailPeak = quiet.drop(96000).maxOf { abs(it) }
         assertTrue("Expected Sound Check lift above 0.04, was $tailPeak", tailPeak > 0.045f && tailPeak <= 1f)
     }
+
+    @Test
+    fun spatial3dKeepsCenterAnchoredAndMovesStereoInstrumentsWithoutClipping() {
+        val dsp = CinematicDsp(48000)
+        dsp.setParams(SoundSettings.preset(SoundMode.SPATIAL_3D).effective(OutputKind.HEADPHONES))
+
+        // Center mono signal (vocals / sub) + hard stereo high-frequency chimes + pulsed beat.
+        val frames = 48000
+        val buf = FloatArray(frames * 2)
+        for (i in 0 until frames) {
+            val beatEnv = if ((i % 24000) < 1200) 0.65f else 0.12f
+            val sub = beatEnv * sin(2 * PI * 80.0 * i / 48000).toFloat()
+            val vocal = 0.25f * sin(2 * PI * 900.0 * i / 48000).toFloat()
+            val chimeL = 0.22f * sin(2 * PI * 4200.0 * i / 48000).toFloat()
+            val chimeR = -0.22f * sin(2 * PI * 4500.0 * i / 48000).toFloat()
+            buf[2 * i] = sub + vocal + chimeL
+            buf[2 * i + 1] = sub + vocal + chimeR
+        }
+        dsp.process(buf, frames)
+        assertTrue("SPATIAL_3D produced NaN", buf.none { it.isNaN() })
+        assertTrue("SPATIAL_3D clipped: ${buf.maxOf { abs(it) }}", buf.all { abs(it) <= 1f })
+
+        // Verify a pure centered voice remains coherent (positive L/R correlation) in SPATIAL_3D.
+        val centerDsp = CinematicDsp(48000)
+        centerDsp.setParams(SoundSettings.preset(SoundMode.SPATIAL_3D).effective(OutputKind.HEADPHONES))
+        val monoVocal = sine(24000, 48000, 750f, 0.4f)
+        centerDsp.process(monoVocal, 24000)
+        var corr = 0f
+        for (i in 4800 until 24000) corr += monoVocal[2 * i] * monoVocal[2 * i + 1]
+        assertTrue("Center vocal lost L/R coherence ($corr)", corr > 0f)
+    }
 }

@@ -89,7 +89,9 @@ class TrackDataSource(
         if (SettingsManager.getInstance(context).offlineMode.value) {
             throw TrackUnavailableException("Offline mode: \"${ref.title}\" isn't downloaded.")
         }
-        val url = ref.episodeUrl ?: runBlocking {
+        val url = ref.episodeUrl
+            ?: (if (ref.id !in fallbackRequested) com.example.musicapp.data.catalog.VideoMatch.cachedAudioStreamUrl(ref.id) else null)
+            ?: runBlocking {
             withTimeoutOrNull(RESOLVE_TIMEOUT_MS) {
                 if (ref.id in fallbackRequested) {
                     repository.getFallbackStreamUrl(ref.id, ref.title, ref.artist, ref.durationSeconds)

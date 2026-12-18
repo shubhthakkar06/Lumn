@@ -478,6 +478,7 @@ class PlaybackService : MediaLibraryService() {
         val song = TrackMediaItems.toSong(item)
         videoLookup = scope.launch {
             val id = withContext(Dispatchers.IO) { runCatching { com.example.musicapp.data.catalog.VideoMatch.find(song) }.getOrNull() } ?: return@launch
+            com.example.musicapp.data.catalog.VideoMatch.prefetch(id)
             if (videoMode && player?.currentMediaItem?.mediaId == item.mediaId) setVideo(true, id)
         }
     }

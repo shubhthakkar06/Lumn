@@ -110,6 +110,9 @@ fun AudioEffectsSheet(
             Text(settings.mode.blurb, color = Color(0xFF94A3B8), fontSize = 13.sp)
 
             Spacer(Modifier.height(18.dp))
+            SoundSlider("3D Instrument Stage", "Beat-synced 3D room placement (vocals & bass stay front)", settings.room3d, 0f..1f, percent = true, enabled = !studio, accent = accent) { v ->
+                viewModel.tweakSound { it.copy(room3d = v) }
+            }
             SoundSlider("3D Space", "Room and hall around the music", settings.space, 0f..1f, percent = true, enabled = !studio, accent = accent) { v ->
                 viewModel.tweakSound { it.copy(space = v) }
             }

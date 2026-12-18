@@ -58,13 +58,9 @@ sealed interface DownloadStatus {
 class MusicDownloadManager private constructor(private val context: Context) {
     // Bound simultaneous transfers so album downloads remain stable on mid-range phones.
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val okHttpClient = OkHttpClient.Builder()
-        .connectTimeout(10, TimeUnit.SECONDS)
-        .readTimeout(20, TimeUnit.SECONDS)
+    private val okHttpClient = com.example.musicapp.data.network.OkHttpDownloader.SHARED_CLIENT
+        .newBuilder()
         .callTimeout(120, TimeUnit.SECONDS)
-        .retryOnConnectionFailure(true)
-        .followRedirects(true)
-        .followSslRedirects(true)
         .build()
     private val json = Json { ignoreUnknownKeys = true }
 

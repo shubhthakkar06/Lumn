@@ -143,7 +143,7 @@ class MainScreenViewModel(private val dataRepository: DataRepository, private va
 
         // Debounced search
         viewModelScope.launch {
-            _searchQuery.debounce(350).collect { query ->
+            _searchQuery.debounce(220).collect { query ->
                 val trimmed = query.trim()
                 if (trimmed.isNotBlank()) executeSearch(trimmed)
             }
@@ -403,7 +403,14 @@ class MainScreenViewModel(private val dataRepository: DataRepository, private va
             val id = withContext(kotlinx.coroutines.Dispatchers.IO) {
                 runCatching { com.example.musicapp.data.catalog.VideoMatch.find(song) }.getOrNull()
             }
-            if (videoLookupFor == song.videoId) _availableVideoId.value = id
+            if (videoLookupFor == song.videoId) {
+                _availableVideoId.value = id
+                if (id != null) {
+                    launch(kotlinx.coroutines.Dispatchers.IO) {
+                        runCatching { com.example.musicapp.data.catalog.VideoMatch.prefetch(id) }
+                    }
+                }
+            }
         }
     }
 

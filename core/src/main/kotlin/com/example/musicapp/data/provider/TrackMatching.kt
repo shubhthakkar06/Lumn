@@ -25,6 +25,7 @@ object TrackMatching {
 
         val titleScore = when {
             actualTitle == wantedTitle -> 1.0
+            actualTitle.replace(" ", "") == wantedTitle.replace(" ", "") -> 0.96
             actualTitle.contains(wantedTitle) || wantedTitle.contains(actualTitle) -> 0.86
             else -> similarity(wantedTitle, actualTitle)
         }
@@ -73,8 +74,29 @@ object TrackMatching {
         val wanted = a.split(Regex("\\s+")).filter { it.length > 1 }.toSet()
         val found = b.split(Regex("\\s+")).filter { it.length > 1 }.toSet()
         if (wanted.isEmpty() || found.isEmpty()) return 0.0
-        return wanted.count { token -> found.any { it == token || it.startsWith(token) || token.startsWith(it) } }.toDouble() / wanted.size
+        return wanted.count { token ->
+            found.any { cand -> tokenMatches(token, cand) }
+        }.toDouble() / wanted.size
     }
+
+    internal fun tokenMatches(token: String, cand: String): Boolean {
+        if (cand == token || cand.startsWith(token) || token.startsWith(cand)) return true
+        if (similarity(token, cand) >= 0.72) return true
+        val pToken = phonetic(token)
+        val pCand = phonetic(cand)
+        return pToken.isNotEmpty() && pCand.isNotEmpty() && pToken[0] == pCand[0] &&
+            (pToken == pCand || similarity(pToken, pCand) >= 0.72)
+    }
+
+    internal fun phonetic(s: String): String = s.lowercase()
+        .replace("chh", "c")
+        .replace(Regex("([bcdfgjkpst])h"), "$1")
+        .replace("aa", "a")
+        .replace("ee", "i")
+        .replace("oo", "u")
+        .replace('y', 'i')
+        .replace('w', 'v')
+        .replace('z', 'j')
 
     private fun similarity(a: String, b: String): Double {
         if (a.isBlank() || b.isBlank()) return 0.0

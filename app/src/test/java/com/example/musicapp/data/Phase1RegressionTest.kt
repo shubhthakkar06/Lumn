@@ -71,6 +71,20 @@ class Phase1RegressionTest {
     }
 
     @Test
+    fun fallbackMatchesRegionalSpaceCollapsedAndPhoneticNames() {
+        val chaniyacholi = song("CHANIYACHOLI", "Jigardan Gadhavi", 214)
+        assertEquals(
+            "CHANIYACHOLI",
+            TrackMatching.bestPlayable("Chaniyacholi", "Jigridhan Gadvi", 214, listOf(chaniyacholi))?.title
+        )
+        val chaniyaSplit = song("Chaniya Choli", "Jigardan Gadhavi", 214)
+        assertEquals(
+            "Chaniya Choli",
+            TrackMatching.bestPlayable("Chaniyacholi", "Jigridhan Gadvi", 214, listOf(chaniyaSplit))?.title
+        )
+    }
+
+    @Test
     fun importMarksOnlySearchedTracksAsUnmatched() {
         val matched = song("Yellow", "Coldplay").copy(videoId = "saavn_abc")
         val playlist = SpotifyImportedPlaylist(

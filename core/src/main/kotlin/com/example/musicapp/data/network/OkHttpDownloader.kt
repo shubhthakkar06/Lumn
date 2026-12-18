@@ -9,16 +9,32 @@ import okhttp3.Headers
 import java.util.concurrent.TimeUnit
 
 class OkHttpDownloader : Downloader() {
-    private val client = OkHttpClient.Builder()
-        .readTimeout(8, TimeUnit.SECONDS)
-        .connectTimeout(8, TimeUnit.SECONDS)
-        .callTimeout(10, TimeUnit.SECONDS)
-        .build()
+    private val client = SHARED_CLIENT
+
+    companion object {
+        const val DESKTOP_USER_AGENT =
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+
+        /**
+         * Shared OkHttpClient across NewPipeExtractor, ExoPlayer OkHttpDataSource, and MusicDownloadManager
+         * so IP-bound googlevideo.com stream URLs always hit the same DNS/IPv4/IPv6 socket pool.
+         */
+        val SHARED_CLIENT: OkHttpClient by lazy {
+            OkHttpClient.Builder()
+                .connectTimeout(10, TimeUnit.SECONDS)
+                .readTimeout(20, TimeUnit.SECONDS)
+                .callTimeout(60, TimeUnit.SECONDS)
+                .retryOnConnectionFailure(true)
+                .followRedirects(true)
+                .followSslRedirects(true)
+                .build()
+        }
+    }
 
     override fun execute(request: Request): Response {
         val builder = okhttp3.Request.Builder()
             .url(request.url())
-            .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36")
+            .header("User-Agent", DESKTOP_USER_AGENT)
             .header("Accept-Language", "en-US,en;q=0.9")
         
         request.headers().forEach { (key, list) ->

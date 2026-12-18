@@ -42,4 +42,17 @@ class RelevanceTest {
         val q = "deliver"
         assertTrue(router.relevance(q, song("Deliver", "Lake Street Dive")) >= 100)
     }
+
+    @Test
+    fun popularityBreaksTiesAndUnwantedVariantsStayDemoted() {
+        val q = "tetudo 2"
+        val popularOriginal = SongInfo("yt_1", "Tetudo 2", "Geeta Rabari", "", popularityScore = 15_000_000L)
+        val obscureOriginal = SongInfo("yt_2", "Tetudo 2", "Unknown Uploader", "", popularityScore = 120L)
+        val djRemix = SongInfo("yt_3", "Tetudo 2 (DJ Remix)", "DJ Test", "", popularityScore = 5_000_000L)
+        val sPop = router.relevance(q, popularOriginal)
+        val sObs = router.relevance(q, obscureOriginal)
+        val sRemix = router.relevance(q, djRemix)
+        assertTrue("popular $sPop vs obscure $sObs", sPop > sObs)
+        assertTrue("popular $sPop vs remix $sRemix", sPop > sRemix)
+    }
 }
