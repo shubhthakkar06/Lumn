@@ -1,7 +1,7 @@
 {
-  "versionName": "3.0.6",
-  "versionCode": 48,
-  "minimumVersionCode": 48,
-  "apkUrl": "https://github.com/shubhthakkar06/Lumn/releases/download/v3.0.6/Lumn.apk",
+  "versionName": "3.0.7",
+  "versionCode": 49,
+  "minimumVersionCode": 49,
+  "apkUrl": "https://github.com/shubhthakkar06/Lumn/releases/download/v3.0.7/Lumn.apk",
   "releaseNotes": "Rivara 3.0.7: Beat-synced 3D Live Room spatial instrument engine, exact & instant official music video matching, faster high-relevance search with popularity ranking, regional track streaming & download fixes via unified OkHttp transport, and pure in-app updates."
 }
