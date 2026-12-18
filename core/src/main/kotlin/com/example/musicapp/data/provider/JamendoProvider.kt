@@ -78,23 +78,30 @@ class JamendoProvider(
     ): StreamResult = withContext(Dispatchers.IO) {
         if (trackRef.startsWith("jamendo_")) {
             val id = trackRef.removePrefix("jamendo_")
-            try {
-                val url = "https://api.jamendo.com/v3.0/tracks/?client_id=$clientId&format=json&id=$id&audioformat=mp32"
-                val request = Request.Builder().url(url).build()
-                val body = httpClient.newCall(request).execute().use { response ->
-                    if (response.isSuccessful) response.body?.string() else null
-                }
-                if (body != null) {
-                    val root = json.parseToJsonElement(body) as? JsonObject
-                    val array = root?.get("results") as? JsonArray
-                    val first = array?.firstOrNull() as? JsonObject
-                    val audioUrl = first?.get("audio")?.let { (it as? JsonPrimitive)?.content }
-                    if (!audioUrl.isNullOrBlank()) {
-                        return@withContext StreamResult.Success(streamUrl = audioUrl, providerName = name, bitrateKbps = 192)
+            val formats = if (quality == StreamQuality.LOSSLESS) listOf("flac", "mp32") else listOf("mp32")
+            for (fmt in formats) {
+                try {
+                    val url = "https://api.jamendo.com/v3.0/tracks/?client_id=$clientId&format=json&id=$id&audioformat=$fmt"
+                    val request = Request.Builder().url(url).build()
+                    val body = httpClient.newCall(request).execute().use { response ->
+                        if (response.isSuccessful) response.body?.string() else null
                     }
+                    if (body != null) {
+                        val root = json.parseToJsonElement(body) as? JsonObject
+                        val array = root?.get("results") as? JsonArray
+                        val first = array?.firstOrNull() as? JsonObject
+                        val audioUrl = first?.get("audio")?.let { (it as? JsonPrimitive)?.content }
+                        if (!audioUrl.isNullOrBlank()) {
+                            return@withContext StreamResult.Success(
+                                streamUrl = audioUrl,
+                                providerName = name,
+                                bitrateKbps = if (fmt == "flac") 1411 else 192
+                            )
+                        }
+                    }
+                } catch (_: Exception) {
+                    // fall through to next format
                 }
-            } catch (e: Exception) {
-                // fall through
             }
         }
 

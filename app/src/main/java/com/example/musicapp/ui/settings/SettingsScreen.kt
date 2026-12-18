@@ -299,7 +299,7 @@ fun SettingsScreen(onBack: () -> Unit) {
                 SettingRow(
                     icon = Icons.Default.GraphicEq,
                     title = "Media quality",
-                    subtitle = "Streaming: ${com.example.musicapp.data.provider.StreamQuality.fromLabel(streamingQuality).kbps} kbps • Download: ${com.example.musicapp.data.provider.StreamQuality.fromLabel(downloadQuality).kbps} kbps",
+                    subtitle = "Streaming: ${com.example.musicapp.data.provider.StreamQuality.fromLabel(streamingQuality).displayLabel} • Download: ${com.example.musicapp.data.provider.StreamQuality.fromLabel(downloadQuality).displayLabel}",
                     onClick = { activeCategorySheet = "Quality" }
                 )
 
@@ -505,7 +505,8 @@ private fun QualityGroup(title: String, selectedLabel: String, onSelect: (String
     listOf(
         "Low" to "Low • 96 kbps",
         "Normal" to "Normal • 160 kbps",
-        "High" to "High • 320 kbps"
+        "High" to "High • 320 kbps AAC",
+        "Very high" to "Lossless • FLAC / Hi-Res Master"
     ).forEach { (label, description) ->
         val isSelected = com.example.musicapp.data.provider.StreamQuality.fromLabel(label) == selected
         Row(

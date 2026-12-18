@@ -1,6 +1,8 @@
 package com.example.musicapp.audio
 
+import com.example.musicapp.data.provider.StreamQuality
 import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.math.PI
@@ -49,5 +51,20 @@ class CinematicDspTest {
         var tail = 0f
         for (i in 9600 until 19200) tail += abs(buf[2 * i])
         assertTrue("no reverb tail ($tail)", tail > 1f)
+    }
+
+    @Test
+    fun losslessMasterLevelsQuietSignalsAndMapsQualityTier() {
+        assertEquals(StreamQuality.LOSSLESS, StreamQuality.fromLabel("Very high"))
+        assertEquals(StreamQuality.LOSSLESS, StreamQuality.fromLabel("Lossless"))
+        assertEquals(StreamQuality.HIGH, StreamQuality.fromLabel("High"))
+
+        val dsp = CinematicDsp(48000)
+        dsp.setParams(SoundSettings.preset(SoundMode.LOSSLESS_MASTER).effective(OutputKind.HEADPHONES))
+        // Process ~2 seconds of a quiet (-28 dBFS) 1 kHz tone; Sound Check should gently lift gain without clipping.
+        val quiet = sine(96000, 48000, 1000f, 0.04f)
+        dsp.process(quiet, 96000)
+        val tailPeak = quiet.drop(96000).maxOf { abs(it) }
+        assertTrue("Expected Sound Check lift above 0.04, was $tailPeak", tailPeak > 0.045f && tailPeak <= 1f)
     }
 }

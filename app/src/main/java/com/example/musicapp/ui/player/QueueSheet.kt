@@ -111,11 +111,12 @@ fun QueueSheet(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                    ClickableArtistText(
-                        artistText = currentSong.artist,
-                        onArtistClick = if (currentSong.isEpisode) null else onArtistClick,
+                    Text(
+                        text = currentSong.artist,
                         style = MaterialTheme.typography.bodySmall,
-                        color = Color(0xFFA0A0A0)
+                        color = Color(0xFFA0A0A0),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
                 Icon(
@@ -219,11 +220,12 @@ fun QueueSheet(
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
-                                ClickableArtistText(
-                                    artistText = song.artist,
-                                    onArtistClick = if (song.isEpisode) null else onArtistClick,
+                                Text(
+                                    text = song.artist,
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = Color(0xFFA0A0A0)
+                                    color = Color(0xFFA0A0A0),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
                             Icon(

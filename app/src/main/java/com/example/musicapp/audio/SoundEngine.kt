@@ -28,6 +28,9 @@ class SoundEngine private constructor(private val context: Context) {
     private val _output = MutableStateFlow(detectOutput())
     val output: StateFlow<Output> = _output.asStateFlow()
 
+    private val _signalInfo = MutableStateFlow(AudioSignalInfo())
+    val signalInfo: StateFlow<AudioSignalInfo> = _signalInfo.asStateFlow()
+
     /** Processor of the live player; replaced when the playback service restarts. */
     @Volatile
     private var processor: CinematicAudioProcessor? = null
@@ -37,7 +40,9 @@ class SoundEngine private constructor(private val context: Context) {
         AudioDeviceManager.getInstance(context).onRouteChanged = { refreshOutput() }
     }
 
-    fun newProcessor(): CinematicAudioProcessor = CinematicAudioProcessor().also {
+    fun newProcessor(): CinematicAudioProcessor = CinematicAudioProcessor { info ->
+        _signalInfo.value = info
+    }.also {
         processor = it
         push()
     }
@@ -69,7 +74,7 @@ class SoundEngine private constructor(private val context: Context) {
 
     private fun load(): SoundSettings = prefs.getString(KEY, null)
         ?.let { runCatching { json.decodeFromString(SoundSettings.serializer(), it) }.getOrNull() }
-        ?: SoundSettings.preset(SoundMode.CINEMATIC)
+        ?: SoundSettings.preset(SoundMode.LOSSLESS_MASTER)
 
     private fun detectOutput(): Output {
         val active = AudioDeviceManager.getInstance(context).getActiveDevice()

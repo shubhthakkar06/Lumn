@@ -465,7 +465,7 @@ fun SearchScreen(
                                         .fillMaxWidth()
                                         .clickable {
                                             if (currentSong?.videoId == song.videoId) onOpenPlayer()
-                                            else viewModel.playSong(song, tracksToShow)
+                                            else viewModel.playSongFromSearch(song, searchQuery)
                                         }
                                         .padding(vertical = 6.dp)
                                 ) {
@@ -602,7 +602,7 @@ fun SearchScreen(
                                                         .background(Color.White)
                                                         .clickable {
                                                             if (currentSong?.videoId == song.videoId) onOpenPlayer()
-                                                            else viewModel.playSong(song, tracksToShow)
+                                                            else viewModel.playSongFromSearch(song, searchQuery)
                                                         },
                                                     contentAlignment = Alignment.Center
                                                 ) {
@@ -624,7 +624,7 @@ fun SearchScreen(
                                         .clip(RoundedCornerShape(8.dp))
                                         .clickable {
                                             if (currentSong?.videoId == song.videoId) onOpenPlayer()
-                                            else viewModel.playSong(song, tracksToShow)
+                                            else viewModel.playSongFromSearch(song, searchQuery)
                                         }
                                         .padding(vertical = 8.dp),
                                     verticalAlignment = Alignment.CenterVertically
@@ -644,12 +644,12 @@ fun SearchScreen(
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
-                                        com.example.musicapp.ui.components.ClickableArtistText(
-                                            artistText = song.artist,
-                                            prefix = "Song • ",
-                                            onArtistClick = { artist -> onNavigate(Screen.Artist(artist)) },
+                                        Text(
+                                            text = "Song • ${song.artist}",
                                             style = MaterialTheme.typography.bodySmall,
-                                            color = Color(0xFF909AAB)
+                                            color = Color(0xFF909AAB),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
                                         )
                                     }
                                     if (isLoading) {

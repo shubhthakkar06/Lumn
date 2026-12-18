@@ -55,6 +55,7 @@ class MainScreenViewModel(private val dataRepository: DataRepository, private va
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<SongInfo>>?) = size > 40
     }
     private var searchJob: Job? = null
+    private var radioSeedJob: Job? = null
 
     private val _isPlaying = MutableStateFlow(false)
     val isPlaying: StateFlow<Boolean> = _isPlaying.asStateFlow()
@@ -89,6 +90,7 @@ class MainScreenViewModel(private val dataRepository: DataRepository, private va
     private val soundEngine = com.example.musicapp.audio.SoundEngine.get(context)
     val soundSettings: StateFlow<com.example.musicapp.audio.SoundSettings> = soundEngine.settings
     val soundOutput: StateFlow<com.example.musicapp.audio.SoundEngine.Output> = soundEngine.output
+    val audioSignalInfo: StateFlow<com.example.musicapp.audio.AudioSignalInfo> = soundEngine.signalInfo
 
     // Song / Video switch: the current song's music video, if it has one.
     private val _availableVideoId = MutableStateFlow<String?>(null)
@@ -268,8 +270,52 @@ class MainScreenViewModel(private val dataRepository: DataRepository, private va
         }
     }
 
+    /** Plays a song chosen from Search and replaces search duplicates with a vibe-matched Radio queue. */
+    fun playSongFromSearch(song: SongInfo, query: String = "") {
+        radioSeedJob?.cancel()
+        val cleanQuery = query.ifBlank { _searchQuery.value.trim() }
+        val userId = com.example.musicapp.data.auth.UserManager.getInstance(context).currentUser.value.id
+        runCatching {
+            com.example.musicapp.data.recommend.ListeningLog.getInstance(context).recordSearch(
+                com.example.musicapp.data.recommend.SearchSignal(
+                    userId = userId,
+                    query = cleanQuery,
+                    clickedVideoId = song.videoId,
+                    clickedTitle = song.title,
+                    clickedArtist = song.artist
+                )
+            )
+            com.example.musicapp.data.recommend.RecommendationEngine.getInstance(context).invalidateTaste()
+        }
+        playSong(song)
+        val settings = SettingsManager.getInstance(context)
+        if (settings.offlineMode.value || !settings.autoplay.value) return
+        radioSeedJob = viewModelScope.launch {
+            val radio = withContext(kotlinx.coroutines.Dispatchers.IO) {
+                runCatching {
+                    com.example.musicapp.data.recommend.RecommendationEngine.getInstance(context)
+                        .radioContinuation(listOf(song), setOf(song.videoId), 20)
+                }.getOrDefault(emptyList())
+            }
+            if (radio.isNotEmpty() && _currentSong.value?.videoId == song.videoId) {
+                val existingIds = _currentQueue.value.map { it.videoId }.toSet()
+                val fresh = radio.filter { it.videoId !in existingIds }
+                if (fresh.isNotEmpty()) {
+                    _currentQueue.value = _currentQueue.value + fresh
+                    withController { c ->
+                        if (c.currentMediaItem?.mediaId == song.videoId) {
+                            c.addMediaItems(fresh.map(TrackMediaItems::toMediaItem))
+                        }
+                    }
+                    dataRepository.prefetchStreamUrls(fresh.take(1))
+                }
+            }
+        }
+    }
+
     /** Plays [song], with [queue] (if given) as the list it belongs to. */
     fun playSong(song: SongInfo, queue: List<SongInfo> = emptyList()) {
+        radioSeedJob?.cancel()
         var effective = queue.filter { it.title.isNotBlank() }.distinctBy { it.videoId }
         if (effective.none { it.videoId == song.videoId }) effective = listOf(song) + effective
 
@@ -432,6 +478,14 @@ class MainScreenViewModel(private val dataRepository: DataRepository, private va
                 if (!isActive || _searchQuery.value.trim() != query) return@launch
                 searchCache[query] = results
                 _uiState.value = MainScreenUiState.Success(results)
+                if (results.isNotEmpty()) {
+                    val userId = com.example.musicapp.data.auth.UserManager.getInstance(context).currentUser.value.id
+                    runCatching {
+                        com.example.musicapp.data.recommend.ListeningLog.getInstance(context).recordSearch(
+                            com.example.musicapp.data.recommend.SearchSignal(userId = userId, query = query)
+                        )
+                    }
+                }
             } catch (e: Exception) {
                 if (isActive) _uiState.value = MainScreenUiState.Error(e.message ?: "Search failed. Please try again.")
             }
@@ -461,4 +515,6 @@ class MainScreenViewModel(private val dataRepository: DataRepository, private va
     fun tweakSound(change: (com.example.musicapp.audio.SoundSettings) -> com.example.musicapp.audio.SoundSettings) = soundEngine.tweak(change)
 
     fun setSoundAdaptive(enabled: Boolean) = soundEngine.update(soundSettings.value.copy(adaptive = enabled))
+
+    fun setSoundCheck(enabled: Boolean) = soundEngine.update(soundSettings.value.copy(soundCheck = enabled))
 }

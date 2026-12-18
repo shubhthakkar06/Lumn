@@ -83,4 +83,38 @@ class DiscoveryTest {
         assertEquals(3723L, episodes[0].durationSeconds)
         assertFalse(episodes[0].videoId.isBlank())
     }
+
+    @Test
+    fun blocksSameTitleVariantsAndLearnsFromSearchSignals() {
+        val user = UserManager.getInstance(context).loginWithGoogle("search_uid", "search@test.com", "Searcher")
+        val log = ListeningLog.getInstance(context)
+        log.recordSearch(
+            SearchSignal(
+                userId = user.id,
+                query = "midnight synth",
+                clickedVideoId = "yt_m83",
+                clickedTitle = "Midnight City",
+                clickedArtist = "M83"
+            )
+        )
+        val engine = RecommendationEngine.getInstance(context)
+        engine.invalidateTaste()
+        val taste = engine.taste()
+        assertTrue(taste.recentSearchQueries.contains("midnight synth"))
+        assertTrue((taste.artistAffinity["m83"] ?: 0.0) > 0.0)
+
+        val candidates = listOf(
+            SongInfo("s1", "Kesariya (Slowed + Reverb)", "Lofi Producer", ""),
+            SongInfo("s2", "Kesariya", "Other Cover Artist", ""),
+            SongInfo("s3", "Midnight City", "M83", ""),
+            SongInfo("s4", "Starlight", "Muse", "")
+        )
+        val ranked = engine.rank(
+            candidates = candidates,
+            limit = 10,
+            blockedTitles = setOf("Kesariya"),
+            seedArtist = "Arijit Singh"
+        )
+        assertEquals(listOf("s3", "s4"), ranked.map { it.videoId })
+    }
 }

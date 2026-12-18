@@ -20,6 +20,7 @@ import kotlinx.coroutines.launch
 /** Home sections. A null list means "still loading"; empty means "nothing to show". */
 data class HomeState(
     val madeForYou: List<MixCard>? = null,
+    val suggestedPlaylists: List<MixCard>? = null,
     val becauseSeed: SongInfo? = null,
     val becauseSongs: List<SongInfo> = emptyList(),
     val topArtists: List<String> = emptyList(),
@@ -55,6 +56,10 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
                     MixCard("radar", "Release Radar", "New music from your artists", mixes.firstOrNull()?.imageUrl.orEmpty())
                 )
                 _state.update { it.copy(madeForYou = mixes + extra) }
+            }
+            launch {
+                val playlists = runCatching { engine.suggestedPlaylists() }.getOrDefault(emptyList())
+                _state.update { it.copy(suggestedPlaylists = playlists) }
             }
             launch {
                 val because = runCatching { engine.becauseYouListened() }.getOrNull()

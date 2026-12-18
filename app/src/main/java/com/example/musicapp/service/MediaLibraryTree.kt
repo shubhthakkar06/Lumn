@@ -95,24 +95,29 @@ class MediaLibraryTree(
 
         parentId == RECENT_ROOT -> {
             val (qSongs, qIndex) = queueProvider()
-            val resume = listOfNotNull(qSongs.getOrNull(qIndex)).ifEmpty { recentSongs().take(5) }
+            val resume = listOfNotNull(qSongs.getOrNull(qIndex))
+                .ifEmpty { recentSongs().take(5) }
+                .ifEmpty { playlists.likedSongs.value.take(5) }
+                .ifEmpty { downloads.downloadedSongs.value.take(5).map { it.toSongInfo() } }
             playable(RECENT, resume, includeShuffle = false)
         }
 
         parentId == QUEUE -> {
             val (qSongs, qIndex) = queueProvider()
-            if (qSongs.isEmpty()) {
+            val items = if (qSongs.isNotEmpty()) qSongs else recentSongs()
+            val activeIdx = if (qSongs.isNotEmpty()) qIndex else 0
+            if (items.isEmpty()) {
                 emptyList()
             } else {
-                qSongs.take(200).mapIndexed { idx, song ->
-                    val prefix = if (idx == qIndex) "▶ " else ""
+                items.take(200).mapIndexed { idx, song ->
+                    val prefix = if (idx == activeIdx) "▶ " else ""
                     val extras = Bundle().apply {
                         if (downloads.isDownloaded(song.videoId)) {
                             putLong(MediaConstants.EXTRAS_KEY_DOWNLOAD_STATUS, MediaConstants.EXTRAS_VALUE_STATUS_DOWNLOADED)
                         }
                         putString(
                             MediaConstants.EXTRAS_KEY_CONTENT_STYLE_GROUP_TITLE,
-                            if (idx == qIndex) "Now Playing" else "Up Next"
+                            if (idx == activeIdx) "Now Playing" else "Up Next"
                         )
                     }
                     val base = TrackMediaItems.toMediaItem(song, extras)
@@ -135,22 +140,10 @@ class MediaLibraryTree(
             playable(LIKED, songs, includeShuffle = songs.size > 1)
         }
 
-        parentId == RECENT -> buildList {
-            val followedShows = shows.shows.value
-            if (followedShows.isNotEmpty()) {
-                add(
-                    folder(
-                        id = SHOWS,
-                        title = "Your Shows",
-                        subtitle = "${followedShows.size} followed",
-                        type = MediaMetadata.MEDIA_TYPE_FOLDER_PODCASTS,
-                        artworkUri = RivaraArtworkProvider.kindUri(RivaraArtworkProvider.KIND_SHOWS)
-                    )
-                )
-            }
+        parentId == RECENT -> {
             val songs = recentSongs()
             loadedLists[RECENT] = songs
-            addAll(playable(RECENT, songs, includeShuffle = songs.size > 1))
+            playable(RECENT, songs, includeShuffle = songs.size > 1)
         }
 
         parentId == DOWNLOADED -> {
@@ -229,7 +222,7 @@ class MediaLibraryTree(
         return playable(parentId, songs, includeShuffle = songs.size > 1)
     }
 
-    suspend fun search(query: String): List<MediaItem> {
+    suspend fun searchSongsList(query: String): List<SongInfo> {
         val clean = query.trim()
         if (clean.isBlank()) return emptyList()
 
@@ -240,13 +233,20 @@ class MediaLibraryTree(
             .filter { it.title.contains(clean, true) || it.artist.contains(clean, true) }
 
         val online = if (!SettingsManager.getInstance(context).offlineMode.value) {
-            runCatching { DefaultDataRepository(context).searchSongs(clean) }.getOrDefault(emptyList())
+            kotlinx.coroutines.withTimeoutOrNull(2_800L) {
+                runCatching { DefaultDataRepository(context).searchSongs(clean) }.getOrDefault(emptyList())
+            }.orEmpty()
         } else emptyList()
 
-        val combined = (localDownloads + localPlaylistSongs + online)
+        return (localDownloads + localPlaylistSongs + online)
             .distinctBy { it.videoId }
             .take(25)
+    }
 
+    suspend fun search(query: String): List<MediaItem> {
+        val clean = query.trim()
+        if (clean.isBlank()) return emptyList()
+        val combined = searchSongsList(clean)
         val key = "$SEARCH_PREFIX$clean"
         searchResults[key] = combined
         loadedLists[key] = combined
@@ -308,7 +308,13 @@ class MediaLibraryTree(
         if (parent.isEmpty() || videoId.isEmpty()) return null
         val songs = songsForParent(parent)
         val index = songs.indexOfFirst { it.videoId == videoId }
-        return if (index >= 0) PlayContext(songs, index, queueTitleFor(parent)) else null
+        if (index < 0) return null
+        // When tapping a single search result in Android Auto, seed a radio queue from it instead
+        // of queuing 20 same-named search copies.
+        if (parent.startsWith(SEARCH_PREFIX)) {
+            return PlayContext(listOf(songs[index]), 0, "Up Next")
+        }
+        return PlayContext(songs, index, queueTitleFor(parent))
     }
 
     private fun songsForParent(parent: String): List<SongInfo> = when {

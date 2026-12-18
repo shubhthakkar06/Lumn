@@ -158,6 +158,14 @@ fun HomeScreen(
                 }
             }
 
+            item(key = "suggestedPlaylists") {
+                val suggested = home.suggestedPlaylists
+                if (suggested == null) ShelfPlaceholder("Suggested playlists for you")
+                else Shelf("Suggested playlists for you", suggested, key = { it.id }, subtitle = "Learns continuously from your searches and listens") { mix ->
+                    MediaCard(mix.title, mix.subtitle, mix.imageUrl, onClick = { openMix(mix.id, mix.title, mix.subtitle, mix.imageUrl) })
+                }
+            }
+
             if (newEpisodes.isNotEmpty()) {
                 item(key = "episodes") {
                     Shelf("New episodes", newEpisodes, key = { it.videoId }, subtitle = "From shows you follow") { ep ->

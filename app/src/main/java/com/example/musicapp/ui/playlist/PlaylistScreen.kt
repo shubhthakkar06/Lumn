@@ -703,13 +703,12 @@ fun PlaylistScreen(
                             )
                             Spacer(modifier = Modifier.width(4.dp))
                         }
-                        ClickableArtistText(
-                            artistText = song.artist,
-                            onArtistClick = if (song.isEpisode || onNavigate == null) null else { artist ->
-                                onNavigate(Screen.Artist(artist))
-                            },
+                        Text(
+                            text = song.artist,
                             style = MaterialTheme.typography.bodySmall,
-                            color = Color(0xFFA0A0A0)
+                            color = Color(0xFFA0A0A0),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
@@ -721,12 +720,19 @@ fun PlaylistScreen(
                         strokeWidth = 2.dp
                     )
                 } else if (dlStatus is DownloadStatus.Downloaded) {
-                    Icon(
-                        imageVector = Icons.Default.CheckCircle,
-                        contentDescription = null,
-                        tint = themeAccent,
-                        modifier = Modifier.size(20.dp)
-                    )
+                    IconButton(
+                        onClick = {
+                            Toast.makeText(context, "Downloaded offline", Toast.LENGTH_SHORT).show()
+                        },
+                        modifier = Modifier.size(28.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.CheckCircle,
+                            contentDescription = "Downloaded offline",
+                            tint = themeAccent,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
                 }
                 Spacer(modifier = Modifier.width(12.dp))
                 IconButton(

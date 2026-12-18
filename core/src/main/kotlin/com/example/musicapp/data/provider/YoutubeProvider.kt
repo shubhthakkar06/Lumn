@@ -18,7 +18,7 @@ class YoutubeProvider : MusicProvider {
     override val name: String = "YouTube"
     override val isOfficial: Boolean = false
 
-    private val memoryStreamCache = ConcurrentHashMap<String, String>()
+    private val memoryStreamCache = ConcurrentHashMap<String, Pair<String, Int>>()
 
     init {
         try {
@@ -71,21 +71,28 @@ class YoutubeProvider : MusicProvider {
         results
     }
 
-    private fun extractStream(vid: String, quality: StreamQuality = StreamQuality.HIGH): String? {
+    private fun extractStream(vid: String, quality: StreamQuality = StreamQuality.HIGH): Pair<String, Int>? {
         return try {
             val streamExtractor = ServiceList.YouTube.getStreamExtractor("https://www.youtube.com/watch?v=$vid")
             streamExtractor.fetchPage()
             val audioStreams = streamExtractor.audioStreams
             val targetBps = quality.kbps * 1000
-            val chosen = if (quality == StreamQuality.HIGH) {
-                audioStreams.maxByOrNull { it.bitrate }
+            val chosen = if (quality == StreamQuality.HIGH || quality == StreamQuality.LOSSLESS) {
+                audioStreams.maxByOrNull { stream ->
+                    val bps = stream.averageBitrate.takeIf { it > 0 } ?: stream.bitrate
+                    val fmtName = stream.format?.name.orEmpty()
+                    // Opus achieves cleaner high-frequency transparency per bit than legacy AAC/MP4A.
+                    val codecBonus = if (fmtName.contains("OPUS", ignoreCase = true) && bps >= 120_000) 24_000 else 0
+                    bps + codecBonus
+                }
             } else {
                 // Highest bitrate not above the target, else the smallest available.
                 audioStreams.filter { it.bitrate in 1..targetBps }.maxByOrNull { it.bitrate }
                     ?: audioStreams.minByOrNull { it.bitrate }
             }
-            chosen?.content
-                ?: streamExtractor.videoStreams.firstOrNull()?.content
+            val url = chosen?.content ?: streamExtractor.videoStreams.firstOrNull()?.content ?: return null
+            val chosenBps = chosen?.let { (it.averageBitrate.takeIf { b -> b > 0 } ?: it.bitrate) / 1000 } ?: 128
+            url to chosenBps.coerceAtLeast(64)
         } catch (e: Exception) {
             null
         }
@@ -102,9 +109,9 @@ class YoutubeProvider : MusicProvider {
         // 1. Direct memory cache check
         memoryStreamCache[cacheKey]?.let {
             return@withContext StreamResult.Success(
-                streamUrl = it,
+                streamUrl = it.first,
                 providerName = name,
-                bitrateKbps = 160
+                bitrateKbps = it.second
             )
         }
 
@@ -118,7 +125,7 @@ class YoutubeProvider : MusicProvider {
         var stream = if (!ytVideoId.isNullOrBlank()) extractStream(ytVideoId, quality) else null
 
         // 4. If direct extraction failed (e.g. video unavailable/restricted), fall back to searching title + artist
-        if (stream.isNullOrBlank() && (!title.isNullOrBlank() || !artist.isNullOrBlank())) {
+        if (stream == null && (!title.isNullOrBlank() || !artist.isNullOrBlank())) {
             val q = listOfNotNull(title, artist).joinToString(" ")
             try {
                 val searchResults = search(q)
@@ -131,7 +138,7 @@ class YoutubeProvider : MusicProvider {
                     ?.first?.videoId
                 if (!fallbackVid.isNullOrBlank() && fallbackVid != ytVideoId) {
                     stream = extractStream(fallbackVid, quality)
-                    if (!stream.isNullOrBlank()) {
+                    if (stream != null) {
                         ytVideoId = fallbackVid
                     }
                 }
@@ -140,13 +147,13 @@ class YoutubeProvider : MusicProvider {
             }
         }
 
-        if (!stream.isNullOrBlank()) {
+        if (stream != null && stream.first.isNotBlank()) {
             memoryStreamCache[cacheKey] = stream
             ytVideoId?.let { memoryStreamCache["$it@${quality.name}"] = stream }
             return@withContext StreamResult.Success(
-                streamUrl = stream,
+                streamUrl = stream.first,
                 providerName = name,
-                bitrateKbps = minOf(160, quality.kbps)
+                bitrateKbps = stream.second
             )
         }
 

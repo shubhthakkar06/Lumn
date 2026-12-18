@@ -37,6 +37,7 @@ fun AudioEffectsSheet(
 ) {
     val settings by viewModel.soundSettings.collectAsStateWithLifecycle()
     val output by viewModel.soundOutput.collectAsStateWithLifecycle()
+    val signalInfo by viewModel.audioSignalInfo.collectAsStateWithLifecycle()
     val accent = MaterialTheme.colorScheme.primary
     val studio = settings.mode == SoundMode.STUDIO
 
@@ -69,7 +70,18 @@ fun AudioEffectsSheet(
                 }
                 Spacer(Modifier.width(14.dp))
                 Column(Modifier.weight(1f)) {
-                    Text("Rivara Sound", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 19.sp)
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("Rivara Sound", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 19.sp)
+                        Box(
+                            Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(Color(0x2600F59B))
+                                .border(1.dp, Color(0x5500F59B), RoundedCornerShape(6.dp))
+                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                        ) {
+                            Text(signalInfo.label, color = Color(0xFF00F59B), fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
                     Text(
                         if (settings.adaptive && !studio) "Tuned for ${output.name} (${output.kind.label.lowercase()})" else output.name,
                         color = Color(0xFF94A3B8), fontSize = 13.sp
@@ -117,13 +129,27 @@ fun AudioEffectsSheet(
             SoundSlider("Treble", "Air and detail", settings.trebleDb, -6f..10f, unit = "dB", enabled = !studio, accent = accent) { v ->
                 viewModel.tweakSound { it.copy(trebleDb = v) }
             }
+            SoundSlider("Clarity", "Harmonic air & micro-transient detail", settings.clarity, 0f..1f, percent = true, enabled = !studio, accent = accent) { v ->
+                viewModel.tweakSound { it.copy(clarity = v) }
+            }
             SoundSlider("Punch", "Glue compression for impact", settings.punch, 0f..1f, percent = true, enabled = !studio, accent = accent) { v ->
                 viewModel.tweakSound { it.copy(punch = v) }
             }
-            SoundSlider("Loudness", "Extra volume, limited so it never distorts", settings.loudnessDb, 0f..8f, unit = "dB", enabled = !studio, accent = accent) { v ->
+            SoundSlider("Loudness", "Extra volume, limited at -1 dBTP so it never distorts", settings.loudnessDb, 0f..8f, unit = "dB", enabled = !studio, accent = accent) { v ->
                 viewModel.tweakSound { it.copy(loudnessDb = v) }
             }
 
+            Spacer(Modifier.height(8.dp))
+            Row(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Color(0xFF161F2E)).padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("Sound Check leveling", color = Color.White, fontWeight = FontWeight.SemiBold)
+                    Text("Normalizes loudness across quiet acoustic and loud studio masters automatically", color = Color(0xFF94A3B8), fontSize = 12.sp)
+                }
+                Switch(checked = settings.soundCheck, enabled = !studio, onCheckedChange = { viewModel.setSoundCheck(it) })
+            }
             Spacer(Modifier.height(8.dp))
             Row(
                 Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Color(0xFF161F2E)).padding(horizontal = 14.dp, vertical = 10.dp),
@@ -136,8 +162,8 @@ fun AudioEffectsSheet(
                 Switch(checked = settings.adaptive, enabled = !studio, onCheckedChange = { viewModel.setSoundAdaptive(it) })
             }
             Spacer(Modifier.height(10.dp))
-            TextButton(onClick = { viewModel.selectSoundMode(SoundMode.CINEMATIC) }) {
-                Text("Reset to Cinematic 3D", color = Color(0xFFCBD5E1))
+            TextButton(onClick = { viewModel.selectSoundMode(SoundMode.LOSSLESS_MASTER) }) {
+                Text("Reset to Lossless Master", color = Color(0xFFCBD5E1))
             }
         }
     }

@@ -8,7 +8,7 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -106,14 +106,14 @@ fun WavyPlayerSlider(
                     }
                 }
                 .pointerInput(totalDurationMs) {
-                    detectDragGestures(
+                    detectHorizontalDragGestures(
                         onDragStart = { offset ->
                             if (size.width > 0) {
                                 isDragging = true
                                 dragProgressFraction = (offset.x / size.width.toFloat()).coerceIn(0f, 1f)
                             }
                         },
-                        onDrag = { change, _ ->
+                        onHorizontalDrag = { change, _ ->
                             change.consume()
                             if (size.width > 0) {
                                 dragProgressFraction = (change.position.x / size.width.toFloat()).coerceIn(0f, 1f)

@@ -20,10 +20,18 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.layout.*
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -198,35 +206,66 @@ fun FullScreenPlayerSheet(
         context.startActivity(Intent.createChooser(shareIntent, "Share song via"))
     }
 
-    var swipeOffsetY by remember { mutableStateOf(0f) }
+    val scrollState = rememberScrollState()
+    var swipeOffsetY by remember { mutableFloatStateOf(0f) }
     val animatedOffsetY by animateFloatAsState(targetValue = swipeOffsetY, label = "swipeDismiss")
-    val dismissThresholdPx = with(androidx.compose.ui.platform.LocalDensity.current) { 48.dp.toPx() }
-    var horizontalDragArtwork by remember { mutableStateOf(0f) }
+    val dismissThresholdPx = with(androidx.compose.ui.platform.LocalDensity.current) { 72.dp.toPx() }
+    var horizontalDragArtwork by remember { mutableFloatStateOf(0f) }
+
+    val handleDragState = rememberDraggableState { delta ->
+        swipeOffsetY = (swipeOffsetY + delta).coerceAtLeast(0f)
+    }
+
+    val nestedScrollConnection = remember(dismissThresholdPx) {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (swipeOffsetY > 0f && available.y != 0f) {
+                    val consumed = available.y.coerceAtLeast(-swipeOffsetY)
+                    swipeOffsetY = (swipeOffsetY + consumed).coerceAtLeast(0f)
+                    return Offset(0f, consumed)
+                }
+                return Offset.Zero
+            }
+
+            override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+                if (source == NestedScrollSource.UserInput && scrollState.value == 0 && available.y > 0f) {
+                    swipeOffsetY = (swipeOffsetY + available.y).coerceAtLeast(0f)
+                    return Offset(0f, available.y)
+                }
+                return Offset.Zero
+            }
+
+            override suspend fun onPreFling(available: Velocity): Velocity {
+                if (swipeOffsetY > 0f) {
+                    if (swipeOffsetY > dismissThresholdPx || available.y > 900f) {
+                        onClose()
+                    } else {
+                        swipeOffsetY = 0f
+                    }
+                    return available
+                }
+                return Velocity.Zero
+            }
+
+            override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
+                if (swipeOffsetY > 0f) {
+                    if (swipeOffsetY > dismissThresholdPx || available.y > 900f) {
+                        onClose()
+                    } else {
+                        swipeOffsetY = 0f
+                    }
+                    return available
+                }
+                return Velocity.Zero
+            }
+        }
+    }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
             .offset { androidx.compose.ui.unit.IntOffset(0, animatedOffsetY.toInt()) }
-            .pointerInput(dismissThresholdPx) {
-                detectDragGestures(
-                    onDrag = { change, dragAmount ->
-                        if (dragAmount.y > 0f && (kotlin.math.abs(dragAmount.y) > kotlin.math.abs(dragAmount.x) || swipeOffsetY > 0f)) {
-                            change.consume()
-                            swipeOffsetY = (swipeOffsetY + dragAmount.y).coerceAtLeast(0f)
-                        }
-                    },
-                    onDragEnd = {
-                        if (swipeOffsetY > dismissThresholdPx) {
-                            onClose()
-                        } else {
-                            swipeOffsetY = 0f
-                        }
-                    },
-                    onDragCancel = {
-                        swipeOffsetY = 0f
-                    }
-                )
-            }
+            .nestedScroll(nestedScrollConnection)
             .background(
                 Brush.verticalGradient(
                     colors = gradientColors,
@@ -240,31 +279,21 @@ fun FullScreenPlayerSheet(
                 .fillMaxSize()
                 .statusBarsPadding()
                 .padding(horizontal = 24.dp)
-                .verticalScroll(rememberScrollState())
+                .verticalScroll(scrollState)
         ) {
             // Drag Handle for intuitive swipe down minimize
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(top = 8.dp, bottom = 4.dp)
-                    .pointerInput(Unit) {
-                        detectDragGestures(
-                            onDrag = { change, dragAmount ->
-                                if (dragAmount.y > 0f || swipeOffsetY > 0f) {
-                                    change.consume()
-                                    swipeOffsetY = (swipeOffsetY + dragAmount.y).coerceAtLeast(0f)
-                                }
-                            },
-                            onDragEnd = {
-                                if (swipeOffsetY > dismissThresholdPx) {
-                                    onClose()
-                                } else {
-                                    swipeOffsetY = 0f
-                                }
-                            },
-                            onDragCancel = { swipeOffsetY = 0f }
-                        )
-                    },
+                    .draggable(
+                        orientation = Orientation.Vertical,
+                        state = handleDragState,
+                        onDragStopped = { velocity ->
+                            if (swipeOffsetY > dismissThresholdPx || velocity > 900f) onClose()
+                            else swipeOffsetY = 0f
+                        }
+                    ),
                 contentAlignment = Alignment.Center
             ) {
                 Box(
@@ -280,24 +309,14 @@ fun FullScreenPlayerSheet(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(vertical = 8.dp)
-                    .pointerInput(Unit) {
-                        detectDragGestures(
-                            onDrag = { change, dragAmount ->
-                                if (dragAmount.y > 0f || swipeOffsetY > 0f) {
-                                    change.consume()
-                                    swipeOffsetY = (swipeOffsetY + dragAmount.y).coerceAtLeast(0f)
-                                }
-                            },
-                            onDragEnd = {
-                                if (swipeOffsetY > dismissThresholdPx) {
-                                    onClose()
-                                } else {
-                                    swipeOffsetY = 0f
-                                }
-                            },
-                            onDragCancel = { swipeOffsetY = 0f }
-                        )
-                    },
+                    .draggable(
+                        orientation = Orientation.Vertical,
+                        state = handleDragState,
+                        onDragStopped = { velocity ->
+                            if (swipeOffsetY > dismissThresholdPx || velocity > 900f) onClose()
+                            else swipeOffsetY = 0f
+                        }
+                    ),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -391,10 +410,10 @@ fun FullScreenPlayerSheet(
                     .aspectRatio(1f)
                     .clip(RoundedCornerShape(16.dp))
                     .pointerInput(Unit) {
-                        detectDragGestures(
-                            onDrag = { change, dragAmount ->
+                        detectHorizontalDragGestures(
+                            onHorizontalDrag = { change, dragAmount ->
                                 change.consume()
-                                horizontalDragArtwork += dragAmount.x
+                                horizontalDragArtwork += dragAmount
                             },
                             onDragEnd = {
                                 if (horizontalDragArtwork < -80f) {
@@ -858,13 +877,12 @@ fun FullScreenPlayerSheet(
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
-                                com.example.musicapp.ui.components.ClickableArtistText(
-                                    artistText = simSong.artist,
-                                    onArtistClick = if (simSong.isEpisode || onNavigateToArtist == null) null else { artist ->
-                                        onNavigateToArtist(artist)
-                                    },
+                                Text(
+                                    text = simSong.artist,
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = Color(0xFFA0A0A0)
+                                    color = Color(0xFFA0A0A0),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
                             IconButton(

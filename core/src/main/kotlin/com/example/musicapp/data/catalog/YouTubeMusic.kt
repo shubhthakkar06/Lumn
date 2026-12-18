@@ -24,6 +24,7 @@ import java.util.concurrent.TimeUnit
  */
 object YouTubeMusic {
     private const val SEARCH_URL = "https://music.youtube.com/youtubei/v1/search?prettyPrint=false"
+    private const val NEXT_URL = "https://music.youtube.com/youtubei/v1/next?prettyPrint=false"
     private const val CLIENT_VERSION = "1.20241127.01.00"
     /** Search filter "Songs". */
     private const val SONGS_PARAMS = "EgWKAQIIAWoKEAkQBRAKEAMQBA%3D%3D"
@@ -82,6 +83,93 @@ object YouTubeMusic {
         val rows = mutableListOf<JsonObject>()
         collect(root, "musicResponsiveListItemRenderer", rows)
         rows.mapNotNull(::parseSong).distinctBy { it.videoId }.take(limit)
+    }
+
+    /**
+     * Fetches YouTube Music's own "Start Radio / Up Next" automix (`RDAMVM<videoId>`) for
+     * any YouTube videoId, returning vibe-matched tracks across diverse artists.
+     */
+    suspend fun upNextRadio(videoId: String, limit: Int = 25): List<SongInfo> = withContext(Dispatchers.IO) {
+        if (videoId.isBlank() || videoId.startsWith("saavn_") || videoId.startsWith("jamendo_") || videoId.startsWith("track_")) {
+            return@withContext emptyList()
+        }
+        val body = buildJsonObject {
+            putJsonObject("context") {
+                putJsonObject("client") {
+                    put("clientName", "WEB_REMIX")
+                    put("clientVersion", CLIENT_VERSION)
+                    put("hl", "en")
+                    put("gl", "IN")
+                }
+            }
+            put("videoId", videoId)
+            put("playlistId", "RDAMVM$videoId")
+            put("isAudioOnly", true)
+        }.toString()
+        val request = Request.Builder()
+            .url(NEXT_URL)
+            .header("User-Agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124 Safari/537.36")
+            .header("Origin", "https://music.youtube.com")
+            .header("Referer", "https://music.youtube.com/")
+            .post(body.toRequestBody("application/json".toMediaType()))
+            .build()
+        val text = runCatching {
+            http.newCall(request).execute().use { if (it.isSuccessful) it.body?.string() else null }
+        }.getOrNull() ?: return@withContext emptyList()
+        val root = runCatching { json.parseToJsonElement(text) }.getOrNull() ?: return@withContext emptyList()
+        val rows = mutableListOf<JsonObject>()
+        collect(root, "playlistPanelVideoRenderer", rows)
+        rows.mapNotNull(::parseRadioItem)
+            .filter { it.videoId != videoId }
+            .distinctBy { it.videoId }
+            .take(limit)
+    }
+
+    /** Parses one item from YouTube Music's Up Next radio panel. Visible for tests. */
+    fun parseRadioItem(row: JsonObject): SongInfo? {
+        val videoId = row.str("videoId")?.takeIf { it.isNotBlank() } ?: return null
+        val title = (row.obj("title")?.get("runs") as? JsonArray)
+            ?.joinToString("") { (it as? JsonObject)?.str("text").orEmpty() }
+            ?.trim()
+            ?.takeIf { it.isNotBlank() } ?: return null
+
+        val bylineRuns = row.obj("longBylineText")?.get("runs") as? JsonArray
+            ?: row.obj("shortBylineText")?.get("runs") as? JsonArray
+            ?: JsonArray(emptyList())
+        val artists = mutableListOf<String>()
+        var album = ""
+        var segment = 0
+        bylineRuns.forEach { el ->
+            val run = el as? JsonObject ?: return@forEach
+            val txt = run.str("text").orEmpty()
+            val pageType = run.obj("navigationEndpoint")?.obj("browseEndpoint")
+                ?.obj("browseEndpointContextSupportedConfigs")
+                ?.obj("browseEndpointContextMusicConfig")?.str("pageType").orEmpty()
+            when {
+                txt.trim() == "•" -> segment++
+                pageType == "MUSIC_PAGE_TYPE_ARTIST" || pageType == "MUSIC_PAGE_TYPE_USER_CHANNEL" -> artists += txt.trim()
+                pageType == "MUSIC_PAGE_TYPE_ALBUM" -> album = txt.trim()
+                segment == 0 && txt.isNotBlank() && txt.trim() !in setOf(",", "&", "and") -> artists += txt.trim()
+            }
+        }
+        val lengthText = (row.obj("lengthText")?.get("runs") as? JsonArray)
+            ?.firstOrNull()?.let { (it as? JsonObject)?.str("text")?.trim() }
+        val duration = lengthText?.takeIf { DURATION.matches(it) }?.let(::parseDuration) ?: 0L
+        val thumb = (row.obj("thumbnail")?.get("thumbnails") as? JsonArray)
+            ?.lastOrNull()?.let { (it as? JsonObject)?.str("url") }.orEmpty()
+        val art = when {
+            thumb.contains("googleusercontent.com") -> thumb.replace(Regex("=w\\d+-h\\d+.*$"), "=w544-h544-l90-rj")
+            thumb.isNotBlank() -> thumb
+            else -> "https://i.ytimg.com/vi/$videoId/hqdefault.jpg"
+        }
+        return SongInfo(
+            videoId = videoId,
+            title = title,
+            artist = artists.filter { it.isNotBlank() }.distinct().joinToString(", "),
+            albumArtUrl = art,
+            albumName = album,
+            durationSeconds = duration
+        )
     }
 
     /** Parses one song row. Visible for tests. */

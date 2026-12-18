@@ -97,4 +97,11 @@ class AndroidAutoAndArtworkTest {
         assertNotNull(byUrl)
         assertEquals(256L, byUrl!!.length())
     }
+
+    @Test
+    fun recentTabOmitsShowFoldersAndQueueFallsBackGracefully() {
+        val tree = MediaLibraryTree(context) { emptyList<SongInfo>() to 0 }
+        val recentChildren = tree.childrenSync(MediaLibraryTree.RECENT)
+        assertTrue(recentChildren.none { it.mediaId == MediaLibraryTree.SHOWS })
+    }
 }

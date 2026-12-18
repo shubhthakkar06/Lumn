@@ -37,4 +37,28 @@ class YouTubeMusicParseTest {
         assertEquals(3725L, YouTubeMusic.parseDuration("1:02:05"))
         assertEquals(57_200.0, Shows.subscribers("YouTube channel • @x • 57.2K subscribers"), 0.01)
     }
+
+    @Test
+    fun parsesUpNextRadioPanelItem() {
+        val row = """
+        {
+          "videoId": "abc123def45",
+          "title": {"runs": [{"text": "Midnight City"}]},
+          "longBylineText": {"runs": [
+            {"text": "M83", "navigationEndpoint": {"browseEndpoint": {"browseId": "UC1", "browseEndpointContextSupportedConfigs": {"browseEndpointContextMusicConfig": {"pageType": "MUSIC_PAGE_TYPE_ARTIST"}}}}},
+            {"text": " • "},
+            {"text": "Hurry Up, We're Dreaming", "navigationEndpoint": {"browseEndpoint": {"browseId": "MPRE1", "browseEndpointContextSupportedConfigs": {"browseEndpointContextMusicConfig": {"pageType": "MUSIC_PAGE_TYPE_ALBUM"}}}}}
+          ]},
+          "lengthText": {"runs": [{"text": "4:03"}]},
+          "thumbnail": {"thumbnails": [{"url": "https://lh3.googleusercontent.com/cover=w120-h120-l90-rj"}]}
+        }
+        """
+        val parsed = YouTubeMusic.parseRadioItem(Json.parseToJsonElement(row).jsonObject)!!
+        assertEquals("abc123def45", parsed.videoId)
+        assertEquals("Midnight City", parsed.title)
+        assertEquals("M83", parsed.artist)
+        assertEquals("Hurry Up, We're Dreaming", parsed.albumName)
+        assertEquals(243L, parsed.durationSeconds)
+        assertEquals("https://lh3.googleusercontent.com/cover=w544-h544-l90-rj", parsed.albumArtUrl)
+    }
 }

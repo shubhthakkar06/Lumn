@@ -275,12 +275,12 @@ private fun RecentTrackRow(
                 overflow = TextOverflow.Ellipsis
             )
             Spacer(modifier = Modifier.height(2.dp))
-            ClickableArtistText(
-                artistText = record.artist,
-                suffix = " • $relativeTime",
-                onArtistClick = onArtistClick,
+            Text(
+                text = "${record.artist} • $relativeTime",
                 style = MaterialTheme.typography.bodySmall,
-                color = Color(0xFFA0A0A0)
+                color = Color(0xFFA0A0A0),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
         }
 

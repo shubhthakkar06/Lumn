@@ -143,8 +143,7 @@ fun TrackListPage(
                         onClick = { viewModel.playSong(song, songs) },
                         onMore = { optionsFor = song },
                         accent = accent,
-                        index = if (numbered) i + 1 else null,
-                        onArtistClick = { artist -> onNavigate(Screen.Artist(artist)) }
+                        index = if (numbered) i + 1 else null
                     )
                     if (song.isEpisode && song.description.isNotBlank()) {
                         Text(song.description, color = Color(0xFF94A3B8), fontSize = 12.sp, maxLines = 3, modifier = Modifier.padding(bottom = 8.dp))

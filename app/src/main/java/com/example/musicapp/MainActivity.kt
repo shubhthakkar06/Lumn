@@ -25,12 +25,18 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.statusBarsPadding
+import com.example.musicapp.data.update.AppUpdater
+import com.example.musicapp.data.update.UpdateProgressState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -111,6 +117,7 @@ class MainActivity : ComponentActivity() {
           }
         }
         val update by availableUpdate.collectAsState()
+        val updateProgress by AppUpdater.getInstance(this).state.collectAsState()
         val sharedSong by pendingSharedSong.collectAsState()
         val sharedPlaylist by pendingSharedPlaylist.collectAsState()
         Box(modifier = Modifier.fillMaxSize()) {
@@ -127,16 +134,24 @@ class MainActivity : ComponentActivity() {
                 onLater = { availableUpdate.value = null },
                 onDownload = {
                   availableUpdate.value = null
-                  runCatching {
-                    openingUpdateLink = true
-                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(available.apkUrl)))
-                  }.onFailure {
-                    openingUpdateLink = false
-                  }
+                  AppUpdater.getInstance(this@MainActivity).startInAppUpdate(
+                    versionName = available.versionName,
+                    versionCode = available.versionCode,
+                    apkUrl = available.apkUrl
+                  )
                 }
               )
             }
           }
+          InAppUpdateBanner(
+            state = updateProgress,
+            onGrantPermission = { AppUpdater.getInstance(this@MainActivity).requestInstallPermission(this@MainActivity) },
+            onRetry = { ver, code, url ->
+              AppUpdater.getInstance(this@MainActivity).startInAppUpdate(ver, code, url)
+            },
+            onDismiss = { AppUpdater.getInstance(this@MainActivity).dismiss() },
+            modifier = Modifier.align(Alignment.TopCenter)
+          )
           AnimatedVisibility(
             visible = showLaunchSplash,
             enter = fadeIn(animationSpec = tween(180)),
@@ -184,6 +199,10 @@ class MainActivity : ComponentActivity() {
   override fun onResume() {
     super.onResume()
     com.example.musicapp.data.sync.DeviceSyncManager.triggerSilentSync(this)
+    AppUpdater.getInstance(this).apply {
+      clearCompletedNotification()
+      resumePendingInstallIfPermitted()
+    }
     openingUpdateLink = false
     // Recheck after returning from a browser or APK installer, but only show one prompt
     // during this app launch. Dismissing the prompt never blocks the music app.
@@ -269,6 +288,79 @@ class MainActivity : ComponentActivity() {
       confirmButton = { Button(onClick = onDownload) { Text("Update") } },
       dismissButton = { TextButton(onClick = onLater) { Text("Later") } }
     )
+  }
+
+  @Composable
+  private fun InAppUpdateBanner(
+    state: UpdateProgressState,
+    onGrantPermission: () -> Unit,
+    onRetry: (String, Long, String) -> Unit,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier
+  ) {
+    AnimatedVisibility(
+      visible = state !is UpdateProgressState.Idle,
+      enter = fadeIn(tween(200)),
+      exit = fadeOut(tween(200)),
+      modifier = modifier
+    ) {
+      Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = Color(0xF0111927),
+        tonalElevation = 8.dp,
+        shadowElevation = 10.dp,
+        modifier = Modifier
+          .statusBarsPadding()
+          .padding(horizontal = 16.dp, vertical = 10.dp)
+          .fillMaxWidth()
+      ) {
+        Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+          when (state) {
+            is UpdateProgressState.Downloading -> {
+              val pct = (state.progress * 100).toInt().coerceIn(0, 100)
+              val sizeText = if (state.totalMb > 0.1f) " (${String.format("%.1f", state.downloadedMb)}/${String.format("%.1f", state.totalMb)} MB)" else ""
+              Text("Updating to Rivara ${state.versionName} • $pct%$sizeText", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+              Spacer(Modifier.height(8.dp))
+              LinearProgressIndicator(
+                progress = { state.progress },
+                color = Color(0xFF00F59B),
+                trackColor = Color(0x33FFFFFF),
+                modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp))
+              )
+            }
+            is UpdateProgressState.Verifying -> {
+              Text("Preparing Rivara ${state.versionName}…", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+              Spacer(Modifier.height(8.dp))
+              LinearProgressIndicator(color = Color(0xFF00F59B), trackColor = Color(0x33FFFFFF), modifier = Modifier.fillMaxWidth().height(4.dp))
+            }
+            is UpdateProgressState.Installing -> {
+              Text("Installing Rivara ${state.versionName} — app will reopen shortly…", color = Color(0xFF00F59B), fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+              Spacer(Modifier.height(8.dp))
+              LinearProgressIndicator(color = Color(0xFF00F59B), trackColor = Color(0x33FFFFFF), modifier = Modifier.fillMaxWidth().height(4.dp))
+            }
+            is UpdateProgressState.NeedsInstallPermission -> {
+              Text("Allow Rivara to install updates to finish upgrading to ${state.versionName}.", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+              Row(verticalAlignment = Alignment.CenterVertically) {
+                TextButton(onClick = onGrantPermission) { Text("Allow", color = Color(0xFF00F59B), fontWeight = FontWeight.Bold) }
+                TextButton(onClick = onDismiss) { Text("Later", color = Color(0xFFA0AEC0)) }
+              }
+            }
+            is UpdateProgressState.Failed -> {
+              Text(state.message, color = Color(0xFFFF8A80), fontSize = 13.sp, fontWeight = FontWeight.Medium)
+              Row(verticalAlignment = Alignment.CenterVertically) {
+                if (state.apkUrl != null && state.versionName != null) {
+                  TextButton(onClick = { onRetry(state.versionName, state.versionCode, state.apkUrl) }) {
+                    Text("Retry", color = Color(0xFF00F59B), fontWeight = FontWeight.Bold)
+                  }
+                }
+                TextButton(onClick = onDismiss) { Text("Dismiss", color = Color(0xFFA0AEC0)) }
+              }
+            }
+            UpdateProgressState.Idle -> Unit
+          }
+        }
+      }
+    }
   }
 }
 
