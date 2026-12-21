@@ -69,19 +69,20 @@ class CinematicDspTest {
     }
 
     @Test
-    fun spatial3dKeepsCenterAnchoredAndMovesStereoInstrumentsWithoutClipping() {
-        val dsp = CinematicDsp(48000)
+    fun spatial3dSeparatesStemsAndGlidesVocalPhrasesFromBackRightToCenterWithoutClipping() {
+        val telemetrySnapshots = mutableListOf<SpatialStageSnapshot>()
+        val dsp = CinematicDsp(48000) { telemetrySnapshots.add(it) }
         dsp.setParams(SoundSettings.preset(SoundMode.SPATIAL_3D).effective(OutputKind.HEADPHONES))
 
-        // Center mono signal (vocals / sub) + hard stereo high-frequency chimes + pulsed beat.
-        val frames = 48000
+        // 3.2 seconds: enough for STFT lookahead warm-up + initial vocal line arrival from back-right (+132 deg)
+        // gliding all the way to intimate front center (0 deg) while stereo instruments move in complement.
+        val frames = 48000 * 3 + 9600
         val buf = FloatArray(frames * 2)
         for (i in 0 until frames) {
-            val beatEnv = if ((i % 24000) < 1200) 0.65f else 0.12f
-            val sub = beatEnv * sin(2 * PI * 80.0 * i / 48000).toFloat()
-            val vocal = 0.25f * sin(2 * PI * 900.0 * i / 48000).toFloat()
-            val chimeL = 0.22f * sin(2 * PI * 4200.0 * i / 48000).toFloat()
-            val chimeR = -0.22f * sin(2 * PI * 4500.0 * i / 48000).toFloat()
+            val sub = 0.25f * sin(2 * PI * 80.0 * i / 48000).toFloat()
+            val vocal = 0.35f * sin(2 * PI * 880.0 * i / 48000).toFloat()
+            val chimeL = 0.16f * sin(2 * PI * 4200.0 * i / 48000).toFloat()
+            val chimeR = -0.16f * sin(2 * PI * 4500.0 * i / 48000).toFloat()
             buf[2 * i] = sub + vocal + chimeL
             buf[2 * i + 1] = sub + vocal + chimeR
         }
@@ -89,13 +90,16 @@ class CinematicDspTest {
         assertTrue("SPATIAL_3D produced NaN", buf.none { it.isNaN() })
         assertTrue("SPATIAL_3D clipped: ${buf.maxOf { abs(it) }}", buf.all { abs(it) <= 1f })
 
-        // Verify a pure centered voice remains coherent (positive L/R correlation) in SPATIAL_3D.
-        val centerDsp = CinematicDsp(48000)
-        centerDsp.setParams(SoundSettings.preset(SoundMode.SPATIAL_3D).effective(OutputKind.HEADPHONES))
-        val monoVocal = sine(24000, 48000, 750f, 0.4f)
-        centerDsp.process(monoVocal, 24000)
-        var corr = 0f
-        for (i in 4800 until 24000) corr += monoVocal[2 * i] * monoVocal[2 * i + 1]
-        assertTrue("Center vocal lost L/R coherence ($corr)", corr > 0f)
+        val earlyVocal = telemetrySnapshots.firstOrNull { it.active }?.stems?.find { it.id == "vocal" }
+        val settledVocal = telemetrySnapshots.lastOrNull { it.active }?.stems?.find { it.id == "vocal" }
+        assertTrue("Expected telemetry snapshots from SpatialStemEngine", earlyVocal != null && settledVocal != null)
+        assertTrue(
+            "Expected vocal phrase to start in back-right hemisphere (was ${earlyVocal!!.azimuthDeg} deg, dist ${earlyVocal.distance})",
+            earlyVocal.azimuthDeg > 35f && earlyVocal.distance > 0.30f
+        )
+        assertTrue(
+            "Expected vocal phrase to glide smoothly forward closer to listener (was ${settledVocal!!.azimuthDeg} deg, dist ${settledVocal.distance})",
+            settledVocal.distance < earlyVocal.distance && abs(settledVocal.azimuthDeg) < 28f
+        )
     }
 }

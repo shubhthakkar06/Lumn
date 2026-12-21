@@ -31,6 +31,9 @@ class SoundEngine private constructor(private val context: Context) {
     private val _signalInfo = MutableStateFlow(AudioSignalInfo())
     val signalInfo: StateFlow<AudioSignalInfo> = _signalInfo.asStateFlow()
 
+    private val _spatialStage = MutableStateFlow(SpatialStageSnapshot())
+    val spatialStage: StateFlow<SpatialStageSnapshot> = _spatialStage.asStateFlow()
+
     /** Processor of the live player; replaced when the playback service restarts. */
     @Volatile
     private var processor: CinematicAudioProcessor? = null
@@ -40,9 +43,10 @@ class SoundEngine private constructor(private val context: Context) {
         AudioDeviceManager.getInstance(context).onRouteChanged = { refreshOutput() }
     }
 
-    fun newProcessor(): CinematicAudioProcessor = CinematicAudioProcessor { info ->
-        _signalInfo.value = info
-    }.also {
+    fun newProcessor(): CinematicAudioProcessor = CinematicAudioProcessor(
+        onFormatChanged = { info -> _signalInfo.value = info },
+        onSpatialTelemetry = { snap -> _spatialStage.value = snap }
+    ).also {
         processor = it
         push()
     }

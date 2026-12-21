@@ -67,12 +67,21 @@ object SpotifyPlaylistImporter {
         onProgress: (completed: Int, total: Int) -> Unit = { _, _ -> }
     ): SpotifyImportedPlaylist = withContext(Dispatchers.IO) {
         val trimmed = playlistUrl.trim()
-        require(trimmed.isNotBlank()) { "Please paste a playlist link or song list." }
+        require(trimmed.isNotBlank()) { "Please paste a link, upload a CSV/JSON export, or paste song titles." }
+
+        if (trimmed.contains("open.spotify.com/collection/tracks", ignoreCase = true)) {
+            throw IllegalArgumentException(
+                "Spotify's Liked Songs URL is private to your account. Switch to the \"Liked Songs\" tab above to import via Exportify CSV, YourLibrary.json, copied track links, or Spotify Connect."
+            )
+        }
 
         val playlist = extractSpotify(trimmed, onProgress)
+            ?: extractSpotifyTrackLinks(trimmed, onProgress)
             ?: extractYouTube(trimmed)
+            ?: extractJsonPlaylist(trimmed)
+            ?: extractCsvPlaylist(trimmed)
             ?: extractTextList(trimmed)
-            ?: throw IllegalArgumentException("Could not read that playlist. Please enter a valid Spotify or YouTube link, or paste song titles.")
+            ?: throw IllegalArgumentException("Could not read those tracks. Paste a Spotify/YouTube link, Exportify CSV, YourLibrary.json, or song titles.")
 
         onProgress(playlist.tracks.size, playlist.tracks.size)
 
@@ -471,6 +480,273 @@ object SpotifyPlaylistImporter {
             tracks = tracks,
             coverUrl = ""
         )
+    }
+
+    /** Reads UTF-8 text safely from a user-selected document URI (`liked_songs.csv` / `YourLibrary.json`). */
+    fun readUriText(context: Context, uri: android.net.Uri): String {
+        return context.contentResolver.openInputStream(uri)?.use { stream ->
+            stream.bufferedReader(Charsets.UTF_8).readText()
+        }?.trimStart('\uFEFF').orEmpty()
+    }
+
+    /**
+     * Imports pasted multi-line Spotify track links/URIs (e.g. from selecting & copying
+     * songs out of Spotify Liked Songs on desktop/web).
+     */
+    private suspend fun extractSpotifyTrackLinks(
+        input: String,
+        onProgress: (completed: Int, total: Int) -> Unit
+    ): SpotifyImportedPlaylist? {
+        val ids = Regex("""(?:open\.spotify\.com/(?:intl-[a-z-]+/)?track/|spotify:track:)([A-Za-z0-9]{10,32})""")
+            .findAll(input)
+            .map { it.groupValues[1] }
+            .distinct()
+            .take(500)
+            .toList()
+        if (ids.isEmpty()) return null
+
+        val tracks = mutableListOf<SpotifyImportedTrack>()
+        val scriptRegex = Regex("""<script id="__NEXT_DATA__" type="application/json">(.*?)</script>""")
+        val chunkSize = 8
+        for ((chunkIdx, chunk) in ids.chunked(chunkSize).withIndex()) {
+            val resolvedChunk = kotlinx.coroutines.coroutineScope {
+                chunk.map { trackId ->
+                    async {
+                        fetchSingleSpotifyTrack(trackId, scriptRegex)
+                    }
+                }.awaitAll()
+            }
+            tracks += resolvedChunk.filterNotNull()
+            val done = minOf((chunkIdx + 1) * chunkSize, ids.size)
+            onProgress(done, ids.size)
+        }
+        if (tracks.isEmpty()) {
+            throw IllegalStateException("Could not read track metadata from those Spotify track links.")
+        }
+        return SpotifyImportedPlaylist(
+            id = "spotify_tracks_" + System.currentTimeMillis(),
+            name = "Spotify Saved Tracks",
+            spotifyUrl = "https://open.spotify.com/collection/tracks",
+            tracks = tracks,
+            coverUrl = tracks.firstOrNull { it.albumArtUrl.isNotBlank() }?.albumArtUrl.orEmpty(),
+            expectedTrackCount = ids.size
+        )
+    }
+
+    private fun fetchSingleSpotifyTrack(trackId: String, scriptRegex: Regex): SpotifyImportedTrack? {
+        runCatching {
+            val req = Request.Builder()
+                .url("https://open.spotify.com/embed/track/$trackId")
+                .header("User-Agent", "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36")
+                .build()
+            val html = http.newCall(req).execute().use { resp -> if (resp.isSuccessful) resp.body?.string().orEmpty() else "" }
+            val jsonStr = scriptRegex.find(html)?.groupValues?.getOrNull(1)
+            if (!jsonStr.isNullOrBlank()) {
+                val root = json.parseToJsonElement(jsonStr) as? JsonObject
+                val entity = (((root?.get("props") as? JsonObject)
+                    ?.get("pageProps") as? JsonObject)
+                    ?.get("state") as? JsonObject)
+                    ?.get("data") as? JsonObject
+                val entityObj = entity?.get("entity") as? JsonObject
+                if (entityObj != null) {
+                    val title = (entityObj["name"] as? JsonPrimitive)?.content
+                        ?: (entityObj["title"] as? JsonPrimitive)?.content.orEmpty()
+                    val artistList = (entityObj["artists"] as? JsonArray)?.mapNotNull {
+                        ((it as? JsonObject)?.get("name") as? JsonPrimitive)?.content?.trim()
+                    }?.filter { it.isNotBlank() }.orEmpty()
+                    val subtitle = (entityObj["subtitle"] as? JsonPrimitive)?.content?.trim().orEmpty()
+                    val artists = if (artistList.isNotEmpty()) artistList.joinToString(", ") else subtitle
+                    val durationMs = (entityObj["duration"] as? JsonPrimitive)?.content?.toLongOrNull() ?: 0L
+                    val cover = ((entityObj["visualIdentity"] as? JsonObject)?.get("image") as? JsonArray)
+                        ?.firstOrNull()
+                        ?.let { ((it as? JsonObject)?.get("url") as? JsonPrimitive)?.content }.orEmpty()
+                        .ifBlank { fetchCoverFromOEmbed("track", trackId) }
+                    if (title.isNotBlank()) {
+                        return SpotifyImportedTrack(
+                            id = trackId,
+                            title = title.trim(),
+                            artists = artists.ifBlank { "Unknown Artist" },
+                            albumArtUrl = cover,
+                            durationSeconds = (durationMs / 1000L).coerceAtLeast(0L)
+                        )
+                    }
+                }
+            }
+        }
+        // Fallback: oEmbed gives title cleanly ("Song Name by Artist" or title) + thumbnail
+        return runCatching {
+            val req = Request.Builder()
+                .url("https://open.spotify.com/oembed?url=https://open.spotify.com/track/$trackId")
+                .header("User-Agent", "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36")
+                .build()
+            val body = http.newCall(req).execute().use { if (it.isSuccessful) it.body?.string().orEmpty() else "" }
+            val obj = json.parseToJsonElement(body) as? JsonObject ?: return@runCatching null
+            val rawTitle = (obj["title"] as? JsonPrimitive)?.content?.trim().orEmpty()
+            val cover = (obj["thumbnail_url"] as? JsonPrimitive)?.content.orEmpty()
+            if (rawTitle.isBlank()) null else SpotifyImportedTrack(
+                id = trackId,
+                title = rawTitle,
+                artists = "Unknown Artist",
+                albumArtUrl = cover
+            )
+        }.getOrNull()
+    }
+
+    /**
+     * Parses CSV exports (Exportify `liked_songs.csv`, Soundiiz, TuneMyMusic) into tracks.
+     */
+    internal fun extractCsvPlaylist(input: String): SpotifyImportedPlaylist? {
+        val clean = input.trimStart('\uFEFF').trim()
+        val tracks = parseCsvTracks(clean)
+        if (tracks.isEmpty()) return null
+        return SpotifyImportedPlaylist(
+            id = "csv_" + System.currentTimeMillis(),
+            name = "Spotify Saved Tracks",
+            spotifyUrl = "",
+            tracks = tracks,
+            coverUrl = tracks.firstOrNull { it.albumArtUrl.isNotBlank() }?.albumArtUrl.orEmpty()
+        )
+    }
+
+    internal fun parseCsvTracks(csvText: String): List<SpotifyImportedTrack> {
+        val rows = parseCsvRows(csvText)
+        if (rows.size < 2) return emptyList()
+        val headers = rows.first().map { it.trim().lowercase().replace(Regex("[^a-z0-9]+"), "") }
+        val titleCol = headers.indexOfFirst { it in setOf("trackname", "tracktitle", "songname", "title", "name", "track") }
+        val artistCol = headers.indexOfFirst { it in setOf("artistnames", "artistname", "artists", "artist") }
+        if (titleCol < 0 || artistCol < 0) return emptyList()
+        val albumCol = headers.indexOfFirst { it in setOf("albumname", "album") }
+        val uriCol = headers.indexOfFirst { it in setOf("trackuri", "uri", "spotifyid", "id", "isrc") }
+        val durMsCol = headers.indexOfFirst { it in setOf("durationms", "durationinms", "duration") }
+        val artCol = headers.indexOfFirst { it in setOf("albumimageurl", "imageurl", "coverurl", "artworkurl") }
+
+        val out = mutableListOf<SpotifyImportedTrack>()
+        for (i in 1 until rows.size) {
+            val row = rows[i]
+            val title = row.getOrNull(titleCol)?.trim().orEmpty()
+            if (title.isBlank()) continue
+            val rawArtist = row.getOrNull(artistCol)?.trim().orEmpty()
+            val artists = rawArtist.replace(Regex("\\s*;\\s*"), ", ").replace(Regex(",\\s*,+"), ", ").ifBlank { "Unknown Artist" }
+            val album = if (albumCol >= 0) row.getOrNull(albumCol)?.trim().orEmpty() else ""
+            val rawUri = if (uriCol >= 0) row.getOrNull(uriCol)?.trim().orEmpty() else ""
+            val id = rawUri.substringAfterLast(':').substringAfterLast('/').ifBlank { "csv_${i}_${title.hashCode()}" }
+            val rawDur = if (durMsCol >= 0) row.getOrNull(durMsCol)?.trim()?.toLongOrNull() ?: 0L else 0L
+            val durationSec = if (rawDur > 1200L) rawDur / 1000L else rawDur
+            val art = if (artCol >= 0) row.getOrNull(artCol)?.trim().orEmpty() else ""
+
+            out += SpotifyImportedTrack(
+                id = id,
+                title = title,
+                artists = artists,
+                albumName = album,
+                albumArtUrl = art,
+                durationSeconds = durationSec.coerceAtLeast(0L)
+            )
+        }
+        return out
+    }
+
+    private fun parseCsvRows(text: String): List<List<String>> {
+        val rows = mutableListOf<List<String>>()
+        var currentRow = mutableListOf<String>()
+        val field = StringBuilder()
+        var inQuotes = false
+        var i = 0
+        while (i < text.length) {
+            val ch = text[i]
+            if (inQuotes) {
+                if (ch == '"') {
+                    if (i + 1 < text.length && text[i + 1] == '"') {
+                        field.append('"')
+                        i++
+                    } else {
+                        inQuotes = false
+                    }
+                } else {
+                    field.append(ch)
+                }
+            } else {
+                when (ch) {
+                    '"' -> inQuotes = true
+                    ',' -> {
+                        currentRow.add(field.toString())
+                        field.setLength(0)
+                    }
+                    '\n' -> {
+                        currentRow.add(field.toString())
+                        field.setLength(0)
+                        if (currentRow.any { it.isNotBlank() }) rows.add(currentRow)
+                        currentRow = mutableListOf()
+                    }
+                    '\r' -> Unit
+                    else -> field.append(ch)
+                }
+            }
+            i++
+        }
+        currentRow.add(field.toString())
+        if (currentRow.any { it.isNotBlank() }) rows.add(currentRow)
+        return rows
+    }
+
+    /** Parses Spotify Data Export (`YourLibrary.json`), streaming history, or track JSON arrays. */
+    internal fun extractJsonPlaylist(input: String): SpotifyImportedPlaylist? {
+        val clean = input.trimStart('\uFEFF').trim()
+        if (!clean.startsWith("{") && !clean.startsWith("[")) return null
+        val tracks = parseJsonTracks(clean)
+        if (tracks.isEmpty()) return null
+        return SpotifyImportedPlaylist(
+            id = "json_" + System.currentTimeMillis(),
+            name = "Spotify Saved Tracks",
+            spotifyUrl = "",
+            tracks = tracks,
+            coverUrl = tracks.firstOrNull { it.albumArtUrl.isNotBlank() }?.albumArtUrl.orEmpty()
+        )
+    }
+
+    internal fun parseJsonTracks(jsonText: String): List<SpotifyImportedTrack> {
+        val element = runCatching { json.parseToJsonElement(jsonText) }.getOrNull() ?: return emptyList()
+        val array = when (element) {
+            is JsonArray -> element
+            is JsonObject -> (element["tracks"] as? JsonArray)
+                ?: (element["likedSongs"] as? JsonArray)
+                ?: (element["items"] as? JsonArray)
+                ?: return emptyList()
+            else -> return emptyList()
+        }
+        val seen = HashSet<String>()
+        val out = mutableListOf<SpotifyImportedTrack>()
+        for ((idx, item) in array.withIndex()) {
+            val obj = (item as? JsonObject)?.let { (it["track"] as? JsonObject) ?: it } ?: continue
+            val title = listOf("track", "title", "name", "master_metadata_track_name", "ts_track")
+                .firstNotNullOfOrNull { (obj[it] as? JsonPrimitive)?.content?.trim()?.takeIf(String::isNotBlank) }
+                ?: continue
+            val artist = listOf("artist", "artists", "master_metadata_album_artist_name")
+                .firstNotNullOfOrNull { (obj[it] as? JsonPrimitive)?.content?.trim()?.takeIf(String::isNotBlank) }
+                ?: (obj["artists"] as? JsonArray)?.mapNotNull {
+                    ((it as? JsonObject)?.get("name") as? JsonPrimitive)?.content?.trim()
+                }?.filter(String::isNotBlank)?.joinToString(", ").orEmpty()
+            val album = listOf("album", "albumName", "master_metadata_album_album_name")
+                .firstNotNullOfOrNull { (obj[it] as? JsonPrimitive)?.content?.trim()?.takeIf(String::isNotBlank) }
+                .orEmpty()
+            val uri = ((obj["uri"] as? JsonPrimitive)?.content ?: (obj["spotify_track_uri"] as? JsonPrimitive)?.content).orEmpty()
+            val id = uri.substringAfterLast(':').ifBlank {
+                (obj["id"] as? JsonPrimitive)?.content?.takeIf(String::isNotBlank) ?: "json_${idx}_${title.hashCode()}"
+            }
+            val dedupeKey = "${title.lowercase()}|${artist.lowercase()}"
+            if (!seen.add(dedupeKey)) continue
+            val durMs = (obj["duration_ms"] as? JsonPrimitive)?.content?.toLongOrNull()
+                ?: (obj["durationMs"] as? JsonPrimitive)?.content?.toLongOrNull()
+                ?: 0L
+            out += SpotifyImportedTrack(
+                id = id,
+                title = title,
+                artists = artist.ifBlank { "Unknown Artist" },
+                albumName = album,
+                durationSeconds = (durMs / 1000L).coerceAtLeast(0L)
+            )
+        }
+        return out
     }
 }
 

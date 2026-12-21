@@ -29,7 +29,8 @@ data class AudioSignalInfo(
  */
 @UnstableApi
 class CinematicAudioProcessor(
-    private val onFormatChanged: ((AudioSignalInfo) -> Unit)? = null
+    private val onFormatChanged: ((AudioSignalInfo) -> Unit)? = null,
+    private val onSpatialTelemetry: ((SpatialStageSnapshot) -> Unit)? = null
 ) : BaseAudioProcessor() {
     private var dsp: CinematicDsp? = null
     private var inChannels = 2
@@ -50,7 +51,7 @@ class CinematicAudioProcessor(
         inChannels = inputAudioFormat.channelCount
         encoding = inputAudioFormat.encoding
         val engine = dsp?.takeIf { it.sampleRate == inputAudioFormat.sampleRate }
-            ?: CinematicDsp(inputAudioFormat.sampleRate)
+            ?: CinematicDsp(inputAudioFormat.sampleRate, onSpatialTelemetry)
         engine.setParams(params)
         dsp = engine
         onFormatChanged?.invoke(

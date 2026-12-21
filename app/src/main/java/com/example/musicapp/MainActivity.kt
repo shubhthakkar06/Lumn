@@ -172,6 +172,7 @@ class MainActivity : ComponentActivity() {
 
   private fun acceptSharedSongIntent(intent: Intent?) {
     val uri = intent?.data ?: return
+    if (com.example.musicapp.data.playlist.SpotifyLikedSongsAuth.handleRedirectUri(this, uri)) return
     if (uri.scheme !in setOf("lumn", "rivara")) return
     if (uri.host == "playlist") {
       val payload = uri.getQueryParameter("data") ?: return

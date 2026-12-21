@@ -1,5 +1,6 @@
 package com.example.musicapp.ui.player
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -17,16 +18,23 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.musicapp.audio.OutputKind
 import com.example.musicapp.audio.SoundMode
+import com.example.musicapp.audio.SpatialStageSnapshot
+import com.example.musicapp.audio.StemSpatialState
 import com.example.musicapp.ui.main.MainScreenViewModel
+import kotlin.math.PI
+import kotlin.math.cos
 import kotlin.math.roundToInt
+import kotlin.math.sin
 
 /** Rivara Sound: the in-player sound engine (works on every phone and Bluetooth device). */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -38,6 +46,7 @@ fun AudioEffectsSheet(
     val settings by viewModel.soundSettings.collectAsStateWithLifecycle()
     val output by viewModel.soundOutput.collectAsStateWithLifecycle()
     val signalInfo by viewModel.audioSignalInfo.collectAsStateWithLifecycle()
+    val spatialStage by viewModel.spatialStage.collectAsStateWithLifecycle()
     val accent = MaterialTheme.colorScheme.primary
     val studio = settings.mode == SoundMode.STUDIO
 
@@ -109,8 +118,13 @@ fun AudioEffectsSheet(
             Spacer(Modifier.height(10.dp))
             Text(settings.mode.blurb, color = Color(0xFF94A3B8), fontSize = 13.sp)
 
+            if (!studio && settings.room3d > 0.05f) {
+                Spacer(Modifier.height(14.dp))
+                Spatial3dStageCard(snapshot = spatialStage, room3d = settings.room3d, accent = accent)
+            }
+
             Spacer(Modifier.height(18.dp))
-            SoundSlider("3D Instrument Stage", "Beat-synced 3D room placement (vocals & bass stay front)", settings.room3d, 0f..1f, percent = true, enabled = !studio, accent = accent) { v ->
+            SoundSlider("3D Instrument Stage", "Separates vocals & instruments and moves phrases toward you", settings.room3d, 0f..1f, percent = true, enabled = !studio, accent = accent) { v ->
                 viewModel.tweakSound { it.copy(room3d = v) }
             }
             SoundSlider("3D Space", "Room and hall around the music", settings.space, 0f..1f, percent = true, enabled = !studio, accent = accent) { v ->
@@ -206,5 +220,112 @@ private fun SoundSlider(
             colors = SliderDefaults.colors(thumbColor = accent, activeTrackColor = accent, inactiveTrackColor = Color(0xFF243247))
         )
     }
+}
+
+@Composable
+private fun Spatial3dStageCard(
+    snapshot: SpatialStageSnapshot,
+    room3d: Float,
+    accent: Color
+) {
+    val colors = remember {
+        mapOf(
+            "vocal" to Color(0xFF00F59B),
+            "instA" to Color(0xFF38BDF8),
+            "instB" to Color(0xFFF59E0B),
+            "drums" to Color(0xFFF472B6),
+            "bass" to Color(0xFF818CF8)
+        )
+    }
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(18.dp))
+            .background(Color(0xFF141D2B))
+            .border(1.dp, Color(0xFF253247), RoundedCornerShape(18.dp))
+            .padding(14.dp)
+    ) {
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text("Live 3D Stem Radar", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+            Text(
+                if (snapshot.active) "Stems active" else "Waiting for audio…",
+                color = if (snapshot.active) Color(0xFF00F59B) else Color(0xFF64748B),
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+        }
+        Spacer(Modifier.height(10.dp))
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(136.dp), contentAlignment = Alignment.Center) {
+                Canvas(Modifier.fillMaxSize()) {
+                    val c = Offset(size.width / 2f, size.height / 2f)
+                    val maxR = size.minDimension * 0.44f
+                    // Room rings (close / mid / far back)
+                    listOf(0.34f, 0.68f, 1.0f).forEach { factor ->
+                        drawCircle(
+                            color = Color(0xFF29384F),
+                            radius = maxR * factor,
+                            center = c,
+                            style = Stroke(width = 1.2.dp.toPx())
+                        )
+                    }
+                    // Crosshair (Front = Up, Right Back = Bottom-Right)
+                    drawLine(Color(0xFF233044), Offset(c.x, c.y - maxR), Offset(c.x, c.y + maxR), strokeWidth = 1.dp.toPx())
+                    drawLine(Color(0xFF233044), Offset(c.x - maxR, c.y), Offset(c.x + maxR, c.y), strokeWidth = 1.dp.toPx())
+
+                    // Listener head dot at center
+                    drawCircle(color = accent.copy(alpha = 0.22f), radius = 11.dp.toPx(), center = c)
+                    drawCircle(color = Color.White, radius = 4.5.dp.toPx(), center = c)
+
+                    // Plot the 5 separated stems (azimuth 0 = up/front, +90 = right, +135 = back-right)
+                    snapshot.stems.forEach { stem ->
+                        val col = colors[stem.id] ?: accent
+                        val rad = stem.azimuthDeg * (PI / 180.0)
+                        val rPx = maxR * (0.14f + 0.84f * (stem.distance * room3d).coerceIn(0f, 1f))
+                        val px = c.x + (rPx * sin(rad)).toFloat()
+                        val py = c.y - (rPx * cos(rad)).toFloat()
+                        val haloR = (8.dp.toPx() + stem.energy * 9.dp.toPx())
+                        drawCircle(color = col.copy(alpha = 0.24f + 0.20f * stem.energy), radius = haloR, center = Offset(px, py))
+                        drawCircle(color = col, radius = 4.5.dp.toPx() + stem.energy * 2f, center = Offset(px, py))
+                    }
+                }
+            }
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                snapshot.stems.forEach { stem ->
+                    val col = colors[stem.id] ?: accent
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.size(8.dp).clip(CircleShape).background(col))
+                        Spacer(Modifier.width(7.dp))
+                        Text(stem.label, color = Color(0xFFE2E8F0), fontSize = 11.sp, modifier = Modifier.weight(1f))
+                        Text(
+                            placeTag(stem),
+                            color = Color(0xFF94A3B8),
+                            fontSize = 10.sp
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun placeTag(stem: StemSpatialState): String {
+    if (stem.distance < 0.16f && kotlin.math.abs(stem.azimuthDeg) < 20f) return "Front Close"
+    val fb = when {
+        kotlin.math.abs(stem.azimuthDeg) > 105f -> "Back"
+        kotlin.math.abs(stem.azimuthDeg) > 55f -> "Side"
+        else -> "Front"
+    }
+    val lr = when {
+        stem.azimuthDeg > 18f -> "R"
+        stem.azimuthDeg < -18f -> "L"
+        else -> "C"
+    }
+    return "$fb $lr"
 }
 

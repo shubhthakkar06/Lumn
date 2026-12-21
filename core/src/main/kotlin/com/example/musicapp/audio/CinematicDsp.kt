@@ -12,21 +12,23 @@ import kotlin.math.sqrt
 
 /**
  * Rivara's studio-grade mastering DSP chain running in 32-bit floating-point PCM inside
- * ExoPlayer's audio pipeline with 64-bit Double IIR filter accumulators and a non-chaotic
- * real-time beat-synchronized 3D room instrument spatializer:
+ * ExoPlayer's audio pipeline with 64-bit Double IIR filter accumulators and an STFT lookahead
+ * 5-stem 3D trajectory spatializer ([SpatialStemEngine]):
  *
  *  1. Tone + De-Mud: 68 Hz sub-bass shelf, 260 Hz low-mid mud cleanup, 3 kHz vocal presence, 10.5 kHz air.
  *  2. Clarity: phase-coherent > 2.8 kHz micro-transient detail & clean harmonic sheen.
- *  3. Real-Time 3D Room Instrument Spatializer (when [DspParams.room3d] > 0):
- *     - Complementary 3-way band split (< 165 Hz Sub/Kick, 165 Hz–2.9 kHz Mid/Side Instruments, > 2.9 kHz Percussion/Sparkle).
- *     - Sub-bass & centered lead vocals stay anchored rock-steady at 0 deg front center.
- *     - Side instruments & high percussion travel through a 220 ms slewed binaural 3D arc (ITD + ILD + pinna depth),
- *       guided smoothly by detected beats (240 ms refractory lock prevents chaos) plus a calm breathing drift.
+ *  3. Pre-Processed 5-Stem 3D Trajectory Engine (when [DspParams.room3d] > 0):
+ *     - Separates Bass, Drums, Lead Vocals, Instruments L, and Instruments R over a 7-frame lookahead spectrogram.
+ *     - Spawns vocal lines & instrument phrases at rear room corners (e.g. back-right) and glides them forward
+ *       toward you using exact frequency-domain ITD, ILD, Blauert pinna front/back cues, and distance air absorption.
  *  4. Width & Bauer Binaural Crossfeed: bass-locked M/S spread + 0.26 ms / 1.8 kHz headphone out-of-head cue.
- *  5. Space: beat-responsive multi-tap early reflections + damped stereo hall reverb.
+ *  5. Space: multi-tap early reflections (fed by distance-weighted stems when 3D room is active) + hall reverb.
  *  6. Punch, Sound Check & -1.0 dBTP True-Peak Limiter + soft clip.
  */
-class CinematicDsp(sampleRate: Int) {
+class CinematicDsp(
+    sampleRate: Int,
+    onSpatialTelemetry: ((SpatialStageSnapshot) -> Unit)? = null
+) {
     var sampleRate: Int = sampleRate
         private set
 
@@ -43,13 +45,10 @@ class CinematicDsp(sampleRate: Int) {
     private val presL = Biquad(); private val presR = Biquad()
     private val trebL = Biquad(); private val trebR = Biquad()
     private val airHpL = Biquad(); private val airHpR = Biquad()
-    // Real-time 3-band stem decomposition for non-chaotic 3D room placement.
-    private val lowSplitL = Biquad(); private val lowSplitR = Biquad()
-    private val hiSplitL = Biquad(); private val hiSplitR = Biquad()
-    // Binaural ITD fractional delay lines & pinna elevation contours.
-    private val itDelayHiL = DelayLine(128); private val itDelayHiR = DelayLine(128)
-    private val itDelayInstL = DelayLine(128); private val itDelayInstR = DelayLine(128)
-    private val pinnaHiL = OnePole(); private val pinnaHiR = OnePole()
+    // Pre-processed STFT 5-stem separator & dynamic 3D room trajectory engine.
+    private val stemEngine = SpatialStemEngine(sampleRate).apply { telemetryListener = onSpatialTelemetry }
+    private val stemOut = FloatArray(3)
+    private var wasStemActive = false
     // Side-channel high-pass for bass-safe widening.
     private val sideHp = Biquad()
     // Bauer binaural crossfeed: ITD delay + ILD head-shadow low-pass.
@@ -66,18 +65,6 @@ class CinematicDsp(sampleRate: Int) {
     private val preDelay = DelayLine(8192)
     private var combsL = emptyArray<Comb>(); private var combsR = emptyArray<Comb>()
     private var allpassL = emptyArray<Allpass>(); private var allpassR = emptyArray<Allpass>()
-
-    // Beat detector & smooth 3D spatial state (240 ms refractory gate keeps motion musical, never chaotic).
-    private var beatFastEnv = 0f
-    private var beatSlowEnv = 0.02f
-    private var beatPulse = 0f
-    private var beatCooldownSamples = 0
-    private var beatStep = 0
-    private var driftPhase = 0.0
-    private var targetAzimuth = 0f
-    private var smoothedAzimuth = 0f
-    private var centerLockSmooth = 0.7f
-    private val beatArc = floatArrayOf(0.18f, 0.55f, 0.78f, 0.30f, -0.40f, -0.75f, -0.28f, 0.05f)
 
     // Dynamics & Sound Check loudness follower.
     private var envelope = 0f
@@ -110,10 +97,7 @@ class CinematicDsp(sampleRate: Int) {
         allpassL = Array(allpassTunings.size) { Allpass((allpassTunings[it] * scale).toInt()) }
         allpassR = Array(allpassTunings.size) { Allpass(((allpassTunings[it] + spread) * scale).toInt()) }
         xfDelaySamples = max(1, (0.26f * sampleRate / 1000f).toInt())
-
-        lowSplitL.lowPass(sampleRate, 165f, 0.7071f); lowSplitR.copyFrom(lowSplitL)
-        hiSplitL.highPass(sampleRate, 2900f, 0.7071f); hiSplitR.copyFrom(hiSplitL)
-        pinnaHiL.lowPass(sampleRate, 6800f); pinnaHiR.lowPass(sampleRate, 6800f)
+        stemEngine.configure(sampleRate)
 
         sideHp.highPass(sampleRate, 160f, 0.707f)
         airHpL.highPass(sampleRate, 2800f, 0.707f)
@@ -134,18 +118,14 @@ class CinematicDsp(sampleRate: Int) {
     fun reset() {
         listOf(
             bassL, bassR, mudL, mudR, presL, presR, trebL, trebR,
-            airHpL, airHpR, lowSplitL, lowSplitR, hiSplitL, hiSplitR,
-            sideHp, revInHp, revInLp
+            airHpL, airHpR, sideHp, revInHp, revInLp
         ).forEach { it.clear() }
-        itDelayHiL.clear(); itDelayHiR.clear(); itDelayInstL.clear(); itDelayInstR.clear()
-        pinnaHiL.clear(); pinnaHiR.clear()
+        stemEngine.reset()
+        wasStemActive = false
         xfDelayL.clear(); xfDelayR.clear(); erLine.clear(); preDelay.clear()
         xfLpL.clear(); xfLpR.clear(); erLpL.clear(); erLpR.clear()
         combsL.forEach { it.clear() }; combsR.forEach { it.clear() }
         allpassL.forEach { it.clear() }; allpassR.forEach { it.clear() }
-        beatFastEnv = 0f; beatSlowEnv = 0.02f; beatPulse = 0f
-        beatCooldownSamples = 0; beatStep = 0; driftPhase = 0.0
-        targetAzimuth = 0f; smoothedAzimuth = 0f; centerLockSmooth = 0.7f
         envelope = 0f
         rmsSquare = 0.04
         soundCheckGain = 1f
@@ -184,16 +164,6 @@ class CinematicDsp(sampleRate: Int) {
         val glide = 1f - exp(-1f / (0.03f * sampleRate))
         val roomFeedback = 0.78f + 0.14f * p.space
         val damp = 0.34f
-
-        val beatFastAtt = exp(-1f / (0.006f * sampleRate))
-        val beatFastRel = exp(-1f / (0.038f * sampleRate))
-        val beatSlowAtt = exp(-1f / (0.022f * sampleRate))
-        val beatSlowRel = exp(-1f / (0.24f * sampleRate))
-        val beatPulseDec = exp(-1f / (0.26f * sampleRate))
-        val panSlew = 1f - exp(-1f / (0.22f * sampleRate))
-        val centerSmooth = 1f - exp(-1f / (0.045f * sampleRate))
-        val driftStep = 2.0 * PI * 0.065 / sampleRate // calm ~15s room cycle
-        val maxItdSamples = 0.00034f * sampleRate
 
         val attack = exp(-1f / (0.012f * sampleRate))
         val release = exp(-1f / (0.20f * sampleRate))
@@ -237,94 +207,46 @@ class CinematicDsp(sampleRate: Int) {
                 }
             }
 
-            // 3. Real-Time 3D Beat-Synced Room Instrument Spatializer (Zero-Chaos Stem Placement)
-            if (gRoom3d > 0.001f) {
-                // Phase-coherent complementary 3-way split
-                val lowL = lowSplitL.process(l); val lowR = lowSplitR.process(r)
-                val upL = l - lowL; val upR = r - lowR
-                val hiL = hiSplitL.process(upL); val hiR = hiSplitR.process(upR)
-                val midL = upL - hiL; val midR = upR - hiR
-
-                // Anchor vocals & lead melody front-center while isolating stereo side instruments
-                val mCenter = (midL + midR) * 0.5f
-                val mSide = (midL - midR) * 0.5f
-                val centerDom = abs(mCenter) / (abs(mCenter) + abs(mSide) + 1e-4f)
-                centerLockSmooth += (centerDom - centerLockSmooth) * centerSmooth
-
-                // Beat onset tracking on low/mid groove energy (with 240 ms lock to prevent chaos)
-                val beatSig = max(abs(lowL + lowR) * 0.5f, abs(mCenter))
-                beatFastEnv = if (beatSig > beatFastEnv) beatFastAtt * beatFastEnv + (1f - beatFastAtt) * beatSig else beatFastRel * beatFastEnv + (1f - beatFastRel) * beatSig
-                beatSlowEnv = if (beatSig > beatSlowEnv) beatSlowAtt * beatSlowEnv + (1f - beatSlowAtt) * beatSig else beatSlowRel * beatSlowEnv + (1f - beatSlowRel) * beatSig
-                if (beatCooldownSamples > 0) beatCooldownSamples--
-                if (beatCooldownSamples == 0 && beatFastEnv > beatSlowEnv * 1.42f && beatFastEnv > 0.018f) {
-                    beatCooldownSamples = (0.24f * sampleRate).toInt()
-                    beatPulse = 1f
-                    beatStep = (beatStep + 1) % beatArc.size
-                    targetAzimuth = beatArc[beatStep]
+            // 3. Pre-processed STFT 5-stem separation & phrase-trajectory 3D placement
+            val stemActive = active && tRoom3d > 0.001f
+            var distanceReverbFeed = 0f
+            if (stemActive) {
+                if (!wasStemActive) {
+                    stemEngine.reset()
+                    wasStemActive = true
                 }
-                beatPulse *= beatPulseDec
-                driftPhase += driftStep
-                if (driftPhase > 2.0 * PI) driftPhase -= 2.0 * PI
-
-                // Combine slow breathing drift + smoothly slewed beat-guided azimuth
-                val desiredAzimuth = (targetAzimuth * 0.65f + sin(driftPhase).toFloat() * 0.35f).coerceIn(-0.85f, 0.85f)
-                smoothedAzimuth += (desiredAzimuth - smoothedAzimuth) * panSlew
-
-                // Hi-hats / sparkles orbit softly along azimuth; stereo side instruments counterbalance cleanly
-                val hiPan = smoothedAzimuth * 0.56f * gRoom3d
-                val instPan = -smoothedAzimuth * 0.36f * gRoom3d
-
-                // Binaural ITD + ILD + Pinna shading on High Sparkles (> 2.9 kHz)
-                val hiDelayL = max(0f, hiPan) * maxItdSamples
-                val hiDelayR = max(0f, -hiPan) * maxItdSamples
-                val hiDelL = itDelayHiL.readFractionalWrite(hiL, hiDelayL)
-                val hiDelR = itDelayHiR.readFractionalWrite(hiR, hiDelayR)
-                val pinnaDepth = abs(hiPan) * 0.32f
-                val hiPinL = hiDelL * (1f - pinnaDepth) + pinnaHiL.process(hiDelL) * pinnaDepth
-                val hiPinR = hiDelR * (1f - pinnaDepth) + pinnaHiR.process(hiDelR) * pinnaDepth
-                val hiGainL = (1f - hiPan * 0.34f).coerceIn(0.60f, 1.32f)
-                val hiGainR = (1f + hiPan * 0.34f).coerceIn(0.60f, 1.32f)
-                val sparkleBoost = 1f + 0.14f * beatPulse * gRoom3d
-                val spHiL = hiPinL * hiGainL * sparkleBoost
-                val spHiR = hiPinR * hiGainR * sparkleBoost
-
-                // Binaural ITD + ILD on Stereo Mid Instruments while vocals (mCenter) remain anchored front
-                val instL = mSide
-                val instR = -mSide
-                val iDelayL = max(0f, instPan) * (maxItdSamples * 0.8f)
-                val iDelayR = max(0f, -instPan) * (maxItdSamples * 0.8f)
-                val iDelL = itDelayInstL.readFractionalWrite(instL, iDelayL)
-                val iDelR = itDelayInstR.readFractionalWrite(instR, iDelayR)
-                val iGainL = (1f - instPan * 0.28f).coerceIn(0.68f, 1.28f)
-                val iGainR = (1f + instPan * 0.28f).coerceIn(0.68f, 1.28f)
-                val instExpand = 1f + (1f - centerLockSmooth) * 0.22f * gRoom3d
-                val spMidL = mCenter + iDelL * iGainL * instExpand
-                val spMidR = mCenter + iDelR * iGainR * instExpand
-
-                l = lowL + spMidL + spHiL
-                r = lowR + spMidR + spHiR
+                stemEngine.processSample(l, r, gRoom3d.coerceIn(0f, 1f), stemOut)
+                l = stemOut[0]
+                r = stemOut[1]
+                distanceReverbFeed = stemOut[2]
+            } else if (wasStemActive) {
+                stemEngine.reset()
+                wasStemActive = false
+                stemEngine.telemetryListener?.invoke(SpatialStageSnapshot(active = false))
             }
 
-            // 4. Width (side above 160 Hz only so bass stays centred and tight)
+            // 4. Width (reduced cleanly when 3D stems are already placed via HRTF so spatial cues stay crisp)
+            val widthMix = gWidth * (1f - 0.55f * gRoom3d)
             val mid = (l + r) * 0.5f
             val side = (l - r) * 0.5f
-            val sideWide = side + sideHp.process(side) * gWidth
+            val sideWide = side + sideHp.process(side) * widthMix
             l = mid + sideWide
             r = mid - sideWide
 
-            // 5. Bauer binaural crossfeed for headphones
+            // 5. Bauer binaural crossfeed (scaled down when 3D HRTF already provides ear cues)
+            val crossMix = gCross * (1f - 0.85f * gRoom3d)
             val fromR = xfLpL.process(xfDelayL.readWrite(r, xfDelaySamples))
             val fromL = xfLpR.process(xfDelayR.readWrite(l, xfDelaySamples))
-            val norm = 1f / (1f + gCross * 0.55f)
-            l = (l + fromR * gCross) * norm
-            r = (r + fromL * gCross) * norm
+            val norm = 1f / (1f + crossMix * 0.55f)
+            l = (l + fromR * crossMix) * norm
+            r = (r + fromL * crossMix) * norm
 
-            // 6. Space: early reflections (gently modulated on beat in 3D room) + hall
-            val erBeatBoost = 1f + 0.18f * beatPulse * gRoom3d
-            val effectiveEr = max(gEr, gRoom3d * 0.14f) * erBeatBoost
-            if (gWet > 0.0005f && (effectiveEr > 0.0005f || gRev > 0.0005f)) {
-                val mono = (l + r) * 0.5f
-                erLine.write(mono)
+            // 6. Space: early reflections + hall (receives distance-scaled stems when 3D Room is active)
+            val effectiveEr = max(gEr, gRoom3d * 0.16f)
+            val effectiveRev = max(gRev, gRoom3d * 0.24f)
+            if (gWet > 0.0005f && (effectiveEr > 0.0005f || effectiveRev > 0.0005f)) {
+                val spaceSrc = if (stemActive) (l + r) * 0.20f + distanceReverbFeed * 0.80f else (l + r) * 0.5f
+                erLine.write(spaceSrc)
                 var erL = 0f
                 var erR = 0f
                 for (t in erTapsL.indices) {
@@ -336,8 +258,8 @@ class CinematicDsp(sampleRate: Int) {
 
                 var revL = 0f
                 var revR = 0f
-                if (gRev > 0.0005f) {
-                    val revIn = revInLp.process(revInHp.process(preDelay.readWrite(mono, (0.018f * sampleRate).toInt()))) * 0.5f
+                if (effectiveRev > 0.0005f) {
+                    val revIn = revInLp.process(revInHp.process(preDelay.readWrite(spaceSrc, (0.018f * sampleRate).toInt()))) * 0.5f
                     for (c in combsL.indices) {
                         revL += combsL[c].process(revIn, roomFeedback, damp)
                         revR += combsR[c].process(revIn, roomFeedback, damp)
@@ -347,8 +269,8 @@ class CinematicDsp(sampleRate: Int) {
                         revR = allpassR[a].process(revR)
                     }
                 }
-                l += (erL * effectiveEr + revL * gRev * 0.25f) * gWet
-                r += (erR * effectiveEr + revR * gRev * 0.25f) * gWet
+                l += (erL * effectiveEr + revL * effectiveRev * 0.25f) * gWet
+                r += (erR * effectiveEr + revR * effectiveRev * 0.25f) * gWet
             }
 
             // 7. Glue compression (stereo linked)

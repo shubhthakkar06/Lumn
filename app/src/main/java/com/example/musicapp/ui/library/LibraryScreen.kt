@@ -1,6 +1,11 @@
 package com.example.musicapp.ui.library
 
+import android.content.Intent
+import android.net.Uri
+import android.provider.OpenableColumns
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -14,6 +19,7 @@ import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -98,10 +104,46 @@ fun LibraryScreen(
     var showCreateSheet by remember { mutableStateOf(false) }
     var showCreatePlaylistDialog by remember { mutableStateOf(false) }
     var showSpotifyImportDialog by remember { mutableStateOf(false) }
+    var importLikedSongsMode by remember { mutableStateOf(false) }
+    var addToLikedSongs by remember { mutableStateOf(true) }
+    var alsoSavePlaylistCopy by remember { mutableStateOf(false) }
     var spotifyPlaylistUrl by remember { mutableStateOf("") }
+    var pickedFileName by remember { mutableStateOf<String?>(null) }
+    var pickedFileContent by remember { mutableStateOf<String?>(null) }
+    var showPkceSection by remember { mutableStateOf(false) }
+    var spotifyClientId by remember { mutableStateOf(com.example.musicapp.data.playlist.SpotifyLikedSongsAuth.savedClientId(context)) }
     var spotifyImportError by remember { mutableStateOf<String?>(null) }
+    val pkceError by com.example.musicapp.data.playlist.SpotifyLikedSongsAuth.authError.collectAsStateWithLifecycle()
     val importState by com.example.musicapp.data.playlist.PlaylistImportManager.state.collectAsStateWithLifecycle()
     val spotifyImporting = importState is com.example.musicapp.data.playlist.PlaylistImportState.Running
+
+    val filePickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            runCatching {
+                val text = com.example.musicapp.data.playlist.SpotifyPlaylistImporter.readUriText(context, uri)
+                require(text.isNotBlank()) { "That file was empty." }
+                var displayName = uri.lastPathSegment ?: "export_file"
+                context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                    if (c.moveToFirst()) displayName = c.getString(0) ?: displayName
+                }
+                pickedFileName = displayName
+                pickedFileContent = text
+                spotifyImportError = null
+            }.onFailure { e ->
+                spotifyImportError = e.message ?: "Could not read that file."
+            }
+        }
+    }
+
+    LaunchedEffect(pkceError) {
+        if (!pkceError.isNullOrBlank()) {
+            spotifyImportError = pkceError
+            showSpotifyImportDialog = true
+            com.example.musicapp.data.playlist.SpotifyLikedSongsAuth.clearError()
+        }
+    }
 
     // The import runs in the background; react to its result whenever this screen is showing.
     LaunchedEffect(importState) {
@@ -109,8 +151,14 @@ fun LibraryScreen(
             is com.example.musicapp.data.playlist.PlaylistImportState.Done -> {
                 val pl = state.playlist
                 showSpotifyImportDialog = false
+                pickedFileName = null
+                pickedFileContent = null
                 com.example.musicapp.data.playlist.PlaylistImportManager.acknowledge()
-                onNavigate(Screen.Playlist(pl.id, pl.name, pl.coverUrl, "Imported Playlist • ${pl.creator}"))
+                if (state.importedIntoLiked) {
+                    onNavigate(Screen.Playlist("liked", "Liked Songs", pl.coverUrl, "Playlist • ${pl.songs.size} songs • ${currentUser.name}"))
+                } else {
+                    onNavigate(Screen.Playlist(pl.id, pl.name, pl.coverUrl, "Imported Playlist • ${pl.creator}"))
+                }
             }
             is com.example.musicapp.data.playlist.PlaylistImportState.Failed -> {
                 spotifyImportError = state.message
@@ -612,8 +660,23 @@ fun LibraryScreen(
                         Spacer(modifier = Modifier.height(24.dp))
                         AddLibraryButton("+ Add artists") { showAddArtistsSheet = true }
                         if (!currentUser.isGuest) {
-                            AddLibraryButton("+ Import your music") {
+                            AddLibraryButton("+ Import Spotify Liked Songs") {
+                                importLikedSongsMode = true
+                                addToLikedSongs = true
+                                alsoSavePlaylistCopy = false
                                 spotifyPlaylistUrl = ""
+                                pickedFileName = null
+                                pickedFileContent = null
+                                spotifyImportError = null
+                                showSpotifyImportDialog = true
+                            }
+                            AddLibraryButton("+ Import playlist / link") {
+                                importLikedSongsMode = false
+                                addToLikedSongs = false
+                                alsoSavePlaylistCopy = false
+                                spotifyPlaylistUrl = ""
+                                pickedFileName = null
+                                pickedFileContent = null
                                 spotifyImportError = null
                                 showSpotifyImportDialog = true
                             }
@@ -663,7 +726,20 @@ fun LibraryScreen(
             CreatePlaylistSheet(
                 onCreatePlaylist = { showCreatePlaylistDialog = true },
                 onImportSpotifyPlaylist = {
+                    importLikedSongsMode = false
+                    addToLikedSongs = false
                     spotifyPlaylistUrl = ""
+                    pickedFileName = null
+                    pickedFileContent = null
+                    spotifyImportError = null
+                    showSpotifyImportDialog = true
+                },
+                onImportLikedSongs = {
+                    importLikedSongsMode = true
+                    addToLikedSongs = true
+                    spotifyPlaylistUrl = ""
+                    pickedFileName = null
+                    pickedFileContent = null
                     spotifyImportError = null
                     showSpotifyImportDialog = true
                 },
@@ -683,24 +759,123 @@ fun LibraryScreen(
 
         if (showSpotifyImportDialog) {
             val progress = importState as? com.example.musicapp.data.playlist.PlaylistImportState.Running
+            val activeInput = pickedFileContent ?: spotifyPlaylistUrl
+            val targetMode = if (importLikedSongsMode && addToLikedSongs) {
+                com.example.musicapp.data.playlist.ImportTarget.LIKED_SONGS
+            } else {
+                com.example.musicapp.data.playlist.ImportTarget.PLAYLIST
+            }
             AlertDialog(
-                // Closing the dialog no longer cancels the import; it keeps running and the
-                // playlist opens (with a notice) when it finishes.
+                // Closing the dialog no longer cancels the import; it keeps running and opens when done.
                 onDismissRequest = { showSpotifyImportDialog = false },
                 containerColor = Color(0xFF131A26),
                 titleContentColor = Color.White,
                 textContentColor = Color(0xFFCBD5E1),
-                title = { Text("Import Playlist", fontWeight = FontWeight.Bold) },
+                title = {
+                    Text(
+                        if (importLikedSongsMode) "Import Spotify Liked Songs" else "Import Playlist",
+                        fontWeight = FontWeight.Bold
+                    )
+                },
                 text = {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text("Paste a Spotify playlist or album link, YouTube playlist link, or song titles.")
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.verticalScroll(rememberScrollState())
+                    ) {
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            FilterChip(
+                                selected = !importLikedSongsMode,
+                                onClick = { importLikedSongsMode = false; addToLikedSongs = false },
+                                label = { Text("Playlist / Link", fontSize = 12.sp) },
+                                enabled = !spotifyImporting
+                            )
+                            FilterChip(
+                                selected = importLikedSongsMode,
+                                onClick = { importLikedSongsMode = true; addToLikedSongs = true },
+                                label = { Text("Liked Songs", fontSize = 12.sp) },
+                                enabled = !spotifyImporting
+                            )
+                        }
+
+                        if (importLikedSongsMode) {
+                            Text(
+                                "Spotify has no public link for Liked Songs. Export a CSV via Exportify (1 tap), pick your Spotify YourLibrary.json, or paste copied track links.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Color(0xFF94A3B8)
+                            )
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                OutlinedButton(
+                                    onClick = {
+                                        runCatching {
+                                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://exportify.net")))
+                                        }
+                                    },
+                                    enabled = !spotifyImporting,
+                                    modifier = Modifier.weight(1f),
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
+                                ) {
+                                    Text("1. Get CSV", fontSize = 12.sp, maxLines = 1)
+                                }
+                                Button(
+                                    onClick = {
+                                        filePickerLauncher.launch(
+                                            arrayOf("text/csv", "text/comma-separated-values", "application/json", "text/plain", "*/*")
+                                        )
+                                    },
+                                    enabled = !spotifyImporting,
+                                    colors = ButtonDefaults.buttonColors(containerColor = themeAccent, contentColor = Color.Black),
+                                    modifier = Modifier.weight(1f),
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
+                                ) {
+                                    Text("2. Pick File", fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                                }
+                            }
+                        } else {
+                            Text("Paste a Spotify playlist/album link, YouTube playlist, CSV/JSON, or song titles.")
+                        }
+
+                        pickedFileName?.let { fname ->
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(Color(0x1F00F59B))
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(Icons.Default.CheckCircle, contentDescription = null, tint = Color(0xFF00F59B), modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text("File ready: $fname", color = Color.White, fontSize = 12.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                IconButton(
+                                    onClick = { pickedFileName = null; pickedFileContent = null },
+                                    modifier = Modifier.size(24.dp),
+                                    enabled = !spotifyImporting
+                                ) {
+                                    Icon(Icons.Default.Close, contentDescription = "Clear file", tint = Color(0xFF94A3B8), modifier = Modifier.size(16.dp))
+                                }
+                            }
+                        }
+
                         OutlinedTextField(
                             value = spotifyPlaylistUrl,
                             onValueChange = { spotifyPlaylistUrl = it; spotifyImportError = null },
-                            placeholder = { Text("https://open.spotify.com/playlist/…\nhttps://youtube.com/playlist?list=…\nOr song titles") },
+                            placeholder = {
+                                Text(
+                                    if (importLikedSongsMode)
+                                        "Or paste copied Spotify track links (Ctrl/Cmd+A in Spotify),\nCSV/JSON text, or Song - Artist lines"
+                                    else
+                                        "https://open.spotify.com/playlist/…\nhttps://youtube.com/playlist?list=…\nOr song titles"
+                                )
+                            },
                             minLines = 2,
                             maxLines = 4,
-                            enabled = !spotifyImporting,
+                            enabled = !spotifyImporting && pickedFileContent == null,
                             colors = OutlinedTextFieldDefaults.colors(
                                 focusedTextColor = Color.White,
                                 unfocusedTextColor = Color.White,
@@ -709,9 +884,80 @@ fun LibraryScreen(
                             ),
                             modifier = Modifier.fillMaxWidth()
                         )
+
+                        if (importLikedSongsMode) {
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Checkbox(
+                                    checked = addToLikedSongs,
+                                    onCheckedChange = { addToLikedSongs = it },
+                                    enabled = !spotifyImporting
+                                )
+                                Text("Add directly to Rivara Liked Songs", fontSize = 12.sp, color = Color.White)
+                            }
+                            if (addToLikedSongs) {
+                                Row(
+                                    Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Checkbox(
+                                        checked = alsoSavePlaylistCopy,
+                                        onCheckedChange = { alsoSavePlaylistCopy = it },
+                                        enabled = !spotifyImporting
+                                    )
+                                    Text("Also save a playlist copy", fontSize = 12.sp, color = Color(0xFF94A3B8))
+                                }
+                            }
+                            TextButton(
+                                onClick = { showPkceSection = !showPkceSection },
+                                contentPadding = PaddingValues(0.dp)
+                            ) {
+                                Text(
+                                    if (showPkceSection) "Hide Spotify API Connect (PKCE)" else "Connect directly with Spotify Client ID (PKCE)",
+                                    fontSize = 12.sp,
+                                    color = themeAccent
+                                )
+                            }
+                            if (showPkceSection) {
+                                Text(
+                                    "Redirect URI: rivara://spotify-callback",
+                                    fontSize = 11.sp,
+                                    color = Color(0xFF94A3B8)
+                                )
+                                OutlinedTextField(
+                                    value = spotifyClientId,
+                                    onValueChange = { spotifyClientId = it; spotifyImportError = null },
+                                    placeholder = { Text("Paste Spotify Developer Client ID") },
+                                    singleLine = true,
+                                    enabled = !spotifyImporting,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                OutlinedButton(
+                                    onClick = {
+                                        runCatching {
+                                            com.example.musicapp.data.playlist.SpotifyLikedSongsAuth.launchAuth(
+                                                context = context,
+                                                clientId = spotifyClientId,
+                                                creatorName = currentUser.name,
+                                                alsoSavePlaylist = alsoSavePlaylistCopy
+                                            )
+                                        }.onFailure { e ->
+                                            spotifyImportError = e.message ?: "Could not open Spotify login."
+                                        }
+                                    },
+                                    enabled = !spotifyImporting && spotifyClientId.isNotBlank(),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text("Authorize & Sync Liked Songs", color = themeAccent, fontWeight = FontWeight.SemiBold)
+                                }
+                            }
+                        }
+
                         if (spotifyImporting) {
                             Text(
-                                "You can close this window. The import keeps going and the playlist opens when it's ready.",
+                                "You can close this window. The import keeps going and opens when it's ready.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = Color(0xFF94A3B8)
                             )
@@ -721,11 +967,15 @@ fun LibraryScreen(
                 },
                 confirmButton = {
                     TextButton(
-                        enabled = !spotifyImporting && spotifyPlaylistUrl.isNotBlank(),
+                        enabled = !spotifyImporting && activeInput.isNotBlank(),
                         onClick = {
                             spotifyImportError = null
                             com.example.musicapp.data.playlist.PlaylistImportManager.start(
-                                context, spotifyPlaylistUrl, currentUser.name
+                                context = context,
+                                input = activeInput,
+                                creatorName = currentUser.name,
+                                target = targetMode,
+                                alsoSavePlaylist = alsoSavePlaylistCopy
                             )
                         }
                     ) {
@@ -738,7 +988,13 @@ fun LibraryScreen(
                                     color = themeAccent
                                 )
                             }
-                        } else Text("Import Playlist", color = themeAccent, fontWeight = FontWeight.Bold)
+                        } else {
+                            Text(
+                                if (importLikedSongsMode && addToLikedSongs) "Import Liked Songs" else "Import Playlist",
+                                color = themeAccent,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
                     }
                 },
                 dismissButton = {

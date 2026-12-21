@@ -5,6 +5,7 @@ import com.example.musicapp.data.network.SongInfo
 import com.example.musicapp.data.playlist.PlaylistImportManager
 import com.example.musicapp.data.playlist.SpotifyImportedPlaylist
 import com.example.musicapp.data.playlist.SpotifyImportedTrack
+import com.example.musicapp.data.playlist.SpotifyPlaylistImporter
 import com.example.musicapp.data.provider.TrackMatching
 import com.example.musicapp.data.storage.AtomicFiles
 import com.example.musicapp.data.sync.DeviceSyncManager
@@ -119,5 +120,34 @@ class Phase1RegressionTest {
         assertEquals("[1,2]", target.readText())
         assertTrue(dir.listFiles()!!.none { it.name.endsWith(".tmp") })
         dir.deleteRecursively()
+    }
+
+    @Test
+    fun parsesExportifyCsvAndSpotifyYourLibraryJsonCleanly() {
+        val csv = "\uFEFFTrack URI,Track Name,Album Name,Artist Name(s),Duration (ms)\r\n" +
+            "spotify:track:7ouMYWpwJ422jRcDASZB7P,\"Knights of Cydonia, Live\",\"Black Holes\",Muse,366000\r\n" +
+            "spotify:track:3n3Ppam7vgaVa1iaRUc9Lp,Mr. Brightside,Hot Fuss,\"The Killers; Brandon Flowers\",222000\r\n"
+        val csvTracks = SpotifyPlaylistImporter.parseCsvTracks(csv)
+        assertEquals(2, csvTracks.size)
+        assertEquals("7ouMYWpwJ422jRcDASZB7P", csvTracks[0].id)
+        assertEquals("Knights of Cydonia, Live", csvTracks[0].title)
+        assertEquals("Muse", csvTracks[0].artists)
+        assertEquals(366L, csvTracks[0].durationSeconds)
+        assertEquals("The Killers, Brandon Flowers", csvTracks[1].artists)
+
+        val yourLibraryJson = """
+            {
+              "tracks": [
+                {"artist":"Geeta Rabari","album":"Tetudo","track":"Tetudo 2","uri":"spotify:track:abc123"},
+                {"artist":"Geeta Rabari","album":"Tetudo","track":"Tetudo 2","uri":"spotify:track:abc123"},
+                {"artist":"Jigardan Gadhavi","album":"Single","track":"Chaniyacholi","uri":"spotify:track:def456"}
+              ]
+            }
+        """.trimIndent()
+        val jsonTracks = SpotifyPlaylistImporter.parseJsonTracks(yourLibraryJson)
+        assertEquals(2, jsonTracks.size)
+        assertEquals("abc123", jsonTracks[0].id)
+        assertEquals("Tetudo 2", jsonTracks[0].title)
+        assertEquals("Jigardan Gadhavi", jsonTracks[1].artists)
     }
 }

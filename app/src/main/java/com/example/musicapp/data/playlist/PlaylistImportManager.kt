@@ -12,20 +12,26 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
+enum class ImportTarget {
+    PLAYLIST,
+    LIKED_SONGS
+}
+
 sealed interface PlaylistImportState {
     object Idle : PlaylistImportState
     data class Running(val completed: Int, val total: Int) : PlaylistImportState
     data class Done(
         val playlist: UserPlaylist,
         val importedCount: Int,
-        val expectedCount: Int
+        val expectedCount: Int,
+        val importedIntoLiked: Boolean = false
     ) : PlaylistImportState
     data class Failed(val message: String) : PlaylistImportState
 }
 
 /**
- * Runs playlist imports in an app-wide scope, so leaving the Library screen, closing the
- * dialog or rotating the phone no longer cancels an import halfway through.
+ * Runs playlist and Liked Songs imports in an app-wide scope, so leaving the Library screen,
+ * closing the dialog or rotating the phone no longer cancels an import halfway through.
  */
 object PlaylistImportManager {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -36,7 +42,13 @@ object PlaylistImportManager {
 
     val isRunning: Boolean get() = job?.isActive == true
 
-    fun start(context: Context, input: String, creatorName: String) {
+    fun start(
+        context: Context,
+        input: String,
+        creatorName: String,
+        target: ImportTarget = ImportTarget.PLAYLIST,
+        alsoSavePlaylist: Boolean = false
+    ) {
         if (isRunning) return
         val appContext = context.applicationContext
         _state.value = PlaylistImportState.Running(0, 0)
@@ -45,27 +57,88 @@ object PlaylistImportManager {
                 val imported = SpotifyPlaylistImporter.import(appContext, input) { completed, total ->
                     _state.value = PlaylistImportState.Running(completed, total)
                 }
-                val songs = toSongs(imported)
-                val playlist = PlaylistManager.getInstance(appContext).createPlaylist(
-                    name = imported.name,
-                    creator = creatorName,
-                    coverUrl = imported.coverUrl.ifBlank {
-                        imported.tracks.firstOrNull { it.albumArtUrl.isNotBlank() }?.albumArtUrl.orEmpty()
-                    },
-                    songs = songs,
-                    sourceUrl = imported.spotifyUrl
-                )
-                if (playlist == null) {
-                    PlaylistImportState.Failed("Sign in to import playlists.")
-                } else {
-                    notifyDone(appContext, playlist.name, songs.size, imported.expectedTrackCount)
-                    PlaylistImportState.Done(playlist, songs.size, imported.expectedTrackCount)
-                }
+                finishImport(appContext, imported, creatorName, target, alsoSavePlaylist)
             } catch (e: CancellationException) {
                 PlaylistImportState.Idle
             } catch (e: Exception) {
-                PlaylistImportState.Failed(e.message ?: "Could not import this playlist.")
+                PlaylistImportState.Failed(e.message ?: "Could not import those tracks.")
             }
+        }
+    }
+
+    fun startFromLikedAuth(
+        context: Context,
+        creatorName: String,
+        alsoSavePlaylist: Boolean,
+        fetcher: suspend (onProgress: (Int, Int) -> Unit) -> SpotifyImportedPlaylist
+    ) {
+        if (isRunning) return
+        val appContext = context.applicationContext
+        _state.value = PlaylistImportState.Running(0, 0)
+        job = scope.launch {
+            _state.value = try {
+                val imported = fetcher { completed, total ->
+                    _state.value = PlaylistImportState.Running(completed, total)
+                }
+                finishImport(appContext, imported, creatorName, ImportTarget.LIKED_SONGS, alsoSavePlaylist)
+            } catch (e: CancellationException) {
+                PlaylistImportState.Idle
+            } catch (e: Exception) {
+                PlaylistImportState.Failed(e.message ?: "Could not fetch Spotify Liked Songs.")
+            }
+        }
+    }
+
+    private fun finishImport(
+        appContext: Context,
+        imported: SpotifyImportedPlaylist,
+        creatorName: String,
+        target: ImportTarget,
+        alsoSavePlaylist: Boolean
+    ): PlaylistImportState {
+        val songs = toSongs(imported)
+        val pm = PlaylistManager.getInstance(appContext)
+        if (target == ImportTarget.LIKED_SONGS) {
+            val added = pm.importLikedSongs(songs)
+            if (alsoSavePlaylist) {
+                pm.createPlaylist(
+                    name = imported.name.ifBlank { "Spotify Saved Tracks" },
+                    creator = creatorName,
+                    coverUrl = imported.coverUrl,
+                    songs = songs,
+                    sourceUrl = imported.spotifyUrl
+                )
+            }
+            val likedPlaceholder = UserPlaylist(
+                id = "liked",
+                name = "Liked Songs",
+                creator = creatorName,
+                coverUrl = imported.coverUrl.ifBlank { songs.firstOrNull { it.albumArtUrl.isNotBlank() }?.albumArtUrl.orEmpty() },
+                songs = pm.likedSongs.value
+            )
+            notifyDone(appContext, "Liked Songs", if (added > 0) added else songs.size, imported.expectedTrackCount)
+            return PlaylistImportState.Done(
+                playlist = likedPlaceholder,
+                importedCount = if (added > 0) added else songs.size,
+                expectedCount = imported.expectedTrackCount,
+                importedIntoLiked = true
+            )
+        }
+
+        val playlist = pm.createPlaylist(
+            name = imported.name,
+            creator = creatorName,
+            coverUrl = imported.coverUrl.ifBlank {
+                imported.tracks.firstOrNull { it.albumArtUrl.isNotBlank() }?.albumArtUrl.orEmpty()
+            },
+            songs = songs,
+            sourceUrl = imported.spotifyUrl
+        )
+        return if (playlist == null) {
+            PlaylistImportState.Failed("Sign in to import playlists.")
+        } else {
+            notifyDone(appContext, playlist.name, songs.size, imported.expectedTrackCount)
+            PlaylistImportState.Done(playlist, songs.size, imported.expectedTrackCount)
         }
     }
 

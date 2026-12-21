@@ -5,6 +5,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material3.*
@@ -22,6 +23,7 @@ import androidx.compose.ui.unit.dp
 fun CreatePlaylistSheet(
     onCreatePlaylist: () -> Unit,
     onImportSpotifyPlaylist: () -> Unit,
+    onImportLikedSongs: () -> Unit,
     onCreateBlend: () -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -72,6 +74,18 @@ fun CreatePlaylistSheet(
                 onClick = {
                     onDismiss()
                     onImportSpotifyPlaylist()
+                }
+            )
+
+            Spacer(modifier = Modifier.height(8.dp))
+
+            CreateOptionItem(
+                icon = Icons.Default.Favorite,
+                title = "Import Spotify Liked Songs",
+                subtitle = "Import via Exportify CSV, YourLibrary.json, copied tracks, or Spotify Connect",
+                onClick = {
+                    onDismiss()
+                    onImportLikedSongs()
                 }
             )
 

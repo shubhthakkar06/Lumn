@@ -314,6 +314,32 @@ class PlaylistManager private constructor(private val context: Context) {
         return !currentlyLiked
     }
 
+    /**
+     * Merges imported tracks into [likedSongs] while deduplicating by videoId and normalized
+     * title+artist. Returns how many new tracks were added.
+     */
+    fun importLikedSongs(songs: List<SongInfo>): Int {
+        if (songs.isEmpty()) return 0
+        var addedCount = 0
+        _likedSongs.update { existing ->
+            val seenIds = existing.map { it.videoId }.toMutableSet()
+            val seenKeys = existing.map { "${it.title.trim().lowercase()}|${it.artist.trim().lowercase()}" }.toMutableSet()
+            val fresh = mutableListOf<SongInfo>()
+            for (raw in songs) {
+                val clean = storable(raw)
+                val key = "${clean.title.trim().lowercase()}|${clean.artist.trim().lowercase()}"
+                if (clean.videoId in seenIds || key in seenKeys) continue
+                seenIds.add(clean.videoId)
+                seenKeys.add(key)
+                fresh.add(clean)
+            }
+            addedCount = fresh.size
+            fresh + existing
+        }
+        if (addedCount > 0) saveLikedSongs()
+        return addedCount
+    }
+
     fun createPlaylist(
         name: String,
         creator: String = "",

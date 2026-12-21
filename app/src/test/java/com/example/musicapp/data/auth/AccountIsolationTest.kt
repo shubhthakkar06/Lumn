@@ -281,4 +281,21 @@ class AccountIsolationTest {
         val dynamicAccent = AppThemeHelper.getThemeAccent("Dynamic Time")
         assertNotNull(dynamicAccent)
     }
+
+    @Test
+    fun importLikedSongsMergesAndDeduplicatesWithoutDroppingExistingFavorites() {
+        val existing = SongInfo(videoId = "id_1", title = "Yellow", artist = "Coldplay", albumArtUrl = "")
+        playlistManager.toggleLike(existing)
+        val imported = listOf(
+            SongInfo(videoId = "spotify_dup", title = "Yellow", artist = "Coldplay", albumArtUrl = ""),
+            SongInfo(videoId = "spotify_new_1", title = "Tetudo 2", artist = "Geeta Rabari", albumArtUrl = ""),
+            SongInfo(videoId = "spotify_new_2", title = "Chaniyacholi", artist = "Jigardan Gadhavi", albumArtUrl = "")
+        )
+        val added = playlistManager.importLikedSongs(imported)
+        assertEquals(2, added)
+        assertEquals(3, playlistManager.likedSongs.value.size)
+        assertTrue(playlistManager.isLiked("id_1"))
+        assertTrue(playlistManager.isLiked("spotify_new_1"))
+        assertTrue(playlistManager.isLiked("spotify_new_2"))
+    }
 }

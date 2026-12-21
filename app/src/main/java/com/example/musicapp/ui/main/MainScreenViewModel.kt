@@ -91,6 +91,7 @@ class MainScreenViewModel(private val dataRepository: DataRepository, private va
     val soundSettings: StateFlow<com.example.musicapp.audio.SoundSettings> = soundEngine.settings
     val soundOutput: StateFlow<com.example.musicapp.audio.SoundEngine.Output> = soundEngine.output
     val audioSignalInfo: StateFlow<com.example.musicapp.audio.AudioSignalInfo> = soundEngine.signalInfo
+    val spatialStage: StateFlow<com.example.musicapp.audio.SpatialStageSnapshot> = soundEngine.spatialStage
 
     // Song / Video switch: the current song's music video, if it has one.
     private val _availableVideoId = MutableStateFlow<String?>(null)

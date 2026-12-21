@@ -36,6 +36,7 @@
                 <data android:scheme="lumn" android:host="playlist" />
                 <data android:scheme="rivara" android:host="song" />
                 <data android:scheme="rivara" android:host="playlist" />
+                <data android:scheme="rivara" android:host="spotify-callback" />
             </intent-filter>
         </activity>
 
