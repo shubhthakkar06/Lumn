@@ -1,7 +1,7 @@
 {
-  "versionName": "3.0.8",
-  "versionCode": 50,
-  "minimumVersionCode": 50,
-  "apkUrl": "https://github.com/shubhthakkar06/Lumn/releases/download/v3.0.8/Lumn.apk",
+  "versionName": "3.0.9",
+  "versionCode": 51,
+  "minimumVersionCode": 51,
+  "apkUrl": "https://github.com/shubhthakkar06/Lumn/releases/download/v3.0.9/Lumn.apk",
   "releaseNotes": "Rivara 3.0.9: Comfort-tuned dynamic 3D spherical soundstage (top/bottom/left/right/front/back), song-unique acoustic stage director with automatic peak beat boost, zero ear-fatigue ITD taper & velocity caps."
 }
