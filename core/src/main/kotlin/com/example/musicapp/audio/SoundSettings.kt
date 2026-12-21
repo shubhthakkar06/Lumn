@@ -13,7 +13,7 @@ enum class OutputKind(val label: String) {
 
 enum class SoundMode(val label: String, val blurb: String) {
     LOSSLESS_MASTER("Lossless Master", "32-bit float studio curve, Sound Check leveling & micro-detail air"),
-    SPATIAL_3D("3D Live Room", "Separates vocals & instruments into dynamic 3D trajectories around you"),
+    SPATIAL_3D("3D Live Room", "Song-adaptive 3D stage (left/right/top/bottom), gentle pacing & dynamic beat peaks"),
     SPATIAL_AUDIO("Spatial Audio", "Apple-style out-of-head binaural soundstage with warm sub-bass"),
     CINEMATIC("Cinematic 3D", "Wide, out-of-head sound with a real room around it"),
     CONCERT("Concert Hall", "Big hall ambience, like hearing it live"),

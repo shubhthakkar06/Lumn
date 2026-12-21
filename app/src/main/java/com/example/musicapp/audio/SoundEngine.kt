@@ -72,6 +72,10 @@ class SoundEngine private constructor(private val context: Context) {
         push()
     }
 
+    fun onTrackChanged(trackKey: String) {
+        processor?.setTrackKey(trackKey)
+    }
+
     private fun push() {
         processor?.setParams(_settings.value.effective(_output.value.kind))
     }

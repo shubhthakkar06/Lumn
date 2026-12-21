@@ -250,9 +250,18 @@ private fun Spatial3dStageCard(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Text("Live 3D Stem Radar", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+            Column {
+                Text("Live 3D Stage Director", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                if (snapshot.active) {
+                    Text(
+                        "${snapshot.stageMood} · Peak ${(snapshot.peakIntensity * 100).roundToInt()}%",
+                        color = Color(0xFF94A3B8),
+                        fontSize = 11.sp
+                    )
+                }
+            }
             Text(
-                if (snapshot.active) "Stems active" else "Waiting for audio…",
+                if (snapshot.active) "3D Spherical" else "Waiting for audio…",
                 color = if (snapshot.active) Color(0xFF00F59B) else Color(0xFF64748B),
                 fontSize = 11.sp,
                 fontWeight = FontWeight.SemiBold
@@ -281,16 +290,21 @@ private fun Spatial3dStageCard(
                     drawCircle(color = accent.copy(alpha = 0.22f), radius = 11.dp.toPx(), center = c)
                     drawCircle(color = Color.White, radius = 4.5.dp.toPx(), center = c)
 
-                    // Plot the 5 separated stems (azimuth 0 = up/front, +90 = right, +135 = back-right)
+                    // Plot 5 separated stems across azimuth, distance & elevation (ring outline = Top vs Bottom)
                     snapshot.stems.forEach { stem ->
                         val col = colors[stem.id] ?: accent
                         val rad = stem.azimuthDeg * (PI / 180.0)
                         val rPx = maxR * (0.14f + 0.84f * (stem.distance * room3d).coerceIn(0f, 1f))
                         val px = c.x + (rPx * sin(rad)).toFloat()
                         val py = c.y - (rPx * cos(rad)).toFloat()
-                        val haloR = (8.dp.toPx() + stem.energy * 9.dp.toPx())
+                        val haloR = 7.dp.toPx() + stem.energy * 9.dp.toPx() + (stem.intensityGain - 1f).coerceAtLeast(0f) * 14.dp.toPx()
                         drawCircle(color = col.copy(alpha = 0.24f + 0.20f * stem.energy), radius = haloR, center = Offset(px, py))
-                        drawCircle(color = col, radius = 4.5.dp.toPx() + stem.energy * 2f, center = Offset(px, py))
+                        val dotR = 4.2.dp.toPx() + stem.energy * 2f + (stem.elevationDeg / 65f) * 1.4.dp.toPx()
+                        drawCircle(color = col, radius = dotR.coerceAtLeast(2.8f), center = Offset(px, py))
+                        if (stem.elevationDeg > 14f) {
+                            // Top ring cue
+                            drawCircle(color = Color.White.copy(alpha = 0.75f), radius = dotR + 2.dp.toPx(), center = Offset(px, py), style = Stroke(width = 1.dp.toPx()))
+                        }
                     }
                 }
             }
@@ -315,7 +329,13 @@ private fun Spatial3dStageCard(
 }
 
 private fun placeTag(stem: StemSpatialState): String {
-    if (stem.distance < 0.16f && kotlin.math.abs(stem.azimuthDeg) < 20f) return "Front Close"
+    val elTag = when {
+        stem.elevationDeg >= 16f -> " Top"
+        stem.elevationDeg <= -14f -> " Low"
+        else -> ""
+    }
+    val boostTag = if (stem.intensityGain >= 1.10f) " +Punch" else ""
+    if (stem.distance < 0.16f && kotlin.math.abs(stem.azimuthDeg) < 20f) return "Center$elTag$boostTag"
     val fb = when {
         kotlin.math.abs(stem.azimuthDeg) > 105f -> "Back"
         kotlin.math.abs(stem.azimuthDeg) > 55f -> "Side"
@@ -326,6 +346,6 @@ private fun placeTag(stem: StemSpatialState): String {
         stem.azimuthDeg < -18f -> "L"
         else -> "C"
     }
-    return "$fb $lr"
+    return "$fb $lr$elTag$boostTag"
 }
 

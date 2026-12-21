@@ -39,10 +39,19 @@ class CinematicAudioProcessor(
 
     @Volatile
     private var params: DspParams = DspParams.BYPASS
+    @Volatile
+    private var currentTrackKey: String = ""
 
     fun setParams(p: DspParams) {
         params = p
         dsp?.setParams(p)
+    }
+
+    fun setTrackKey(trackKey: String) {
+        if (trackKey != currentTrackKey) {
+            currentTrackKey = trackKey
+            dsp?.setTrackSeed(trackKey)
+        }
     }
 
     override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
@@ -51,7 +60,9 @@ class CinematicAudioProcessor(
         inChannels = inputAudioFormat.channelCount
         encoding = inputAudioFormat.encoding
         val engine = dsp?.takeIf { it.sampleRate == inputAudioFormat.sampleRate }
-            ?: CinematicDsp(inputAudioFormat.sampleRate, onSpatialTelemetry)
+            ?: CinematicDsp(inputAudioFormat.sampleRate, onSpatialTelemetry).also {
+                if (currentTrackKey.isNotEmpty()) it.setTrackSeed(currentTrackKey)
+            }
         engine.setParams(params)
         dsp = engine
         onFormatChanged?.invoke(

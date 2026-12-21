@@ -132,6 +132,11 @@ class CinematicDsp(
         limiterGain = 1f
     }
 
+    /** Seeds the 3D stage director uniquely per track so every song plans its own geometry. */
+    fun setTrackSeed(trackKey: String) {
+        stemEngine.setTrackSeed(trackKey)
+    }
+
     private fun applyTone(p: DspParams) {
         val rate = sampleRate
         bassL.lowShelf(rate, 68f, p.bassDb); bassR.copyFrom(bassL)

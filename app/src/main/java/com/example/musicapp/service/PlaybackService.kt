@@ -501,6 +501,9 @@ class PlaybackService : MediaLibraryService() {
             fadeInStartedAtMs = if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) System.currentTimeMillis() else 0L
             player?.volume = if (fadeInStartedAtMs > 0 && crossfadeMs() > 0) 0f else 1f
             recordPlay(mediaItem)
+            val song = mediaItem?.let(TrackMediaItems::toSong)
+            com.example.musicapp.audio.SoundEngine.get(this@PlaybackService)
+                .onTrackChanged("${mediaItem?.mediaId.orEmpty()}|${song?.title.orEmpty()}|${song?.artist.orEmpty()}")
             maybeExtendWithAutoplay()
             followVideoMode(mediaItem)
             refreshMediaButtonPreferences()

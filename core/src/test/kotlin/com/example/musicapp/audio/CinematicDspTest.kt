@@ -69,37 +69,57 @@ class CinematicDspTest {
     }
 
     @Test
-    fun spatial3dSeparatesStemsAndGlidesVocalPhrasesFromBackRightToCenterWithoutClipping() {
-        val telemetrySnapshots = mutableListOf<SpatialStageSnapshot>()
-        val dsp = CinematicDsp(48000) { telemetrySnapshots.add(it) }
-        dsp.setParams(SoundSettings.preset(SoundMode.SPATIAL_3D).effective(OutputKind.HEADPHONES))
+    fun spatial3dAdaptsUniquelyPerSongCapsVocalSpeedAndBoostsPeakBeats() {
+        fun runSong(seed: String): List<SpatialStageSnapshot> {
+            val snaps = mutableListOf<SpatialStageSnapshot>()
+            val dsp = CinematicDsp(48000) { snaps.add(it) }
+            dsp.setTrackSeed(seed)
+            dsp.setParams(SoundSettings.preset(SoundMode.SPATIAL_3D).effective(OutputKind.HEADPHONES))
 
-        // 3.2 seconds: enough for STFT lookahead warm-up + initial vocal line arrival from back-right (+132 deg)
-        // gliding all the way to intimate front center (0 deg) while stereo instruments move in complement.
-        val frames = 48000 * 3 + 9600
-        val buf = FloatArray(frames * 2)
-        for (i in 0 until frames) {
-            val sub = 0.25f * sin(2 * PI * 80.0 * i / 48000).toFloat()
-            val vocal = 0.35f * sin(2 * PI * 880.0 * i / 48000).toFloat()
-            val chimeL = 0.16f * sin(2 * PI * 4200.0 * i / 48000).toFloat()
-            val chimeR = -0.16f * sin(2 * PI * 4500.0 * i / 48000).toFloat()
-            buf[2 * i] = sub + vocal + chimeL
-            buf[2 * i + 1] = sub + vocal + chimeR
+            // 2.0s calm verse followed by 1.5s energetic peak chorus with punchy beat transients
+            val frames = 48000 * 3 + 24000
+            val buf = FloatArray(frames * 2)
+            for (i in 0 until frames) {
+                val isPeak = i >= 48000 * 2
+                val amp = if (isPeak) 0.45f else 0.16f
+                val sub = amp * sin(2 * PI * 75.0 * i / 48000).toFloat()
+                val vocal = (amp * 0.85f) * sin(2 * PI * 850.0 * i / 48000).toFloat()
+                val beatBurst = if (isPeak && (i % 12000) < 900) 0.35f * sin(2 * PI * 1900.0 * i / 48000).toFloat() else 0f
+                val sideL = (amp * 0.45f) * sin(2 * PI * 3200.0 * i / 48000).toFloat()
+                val sideR = -(amp * 0.45f) * sin(2 * PI * 3500.0 * i / 48000).toFloat()
+                buf[2 * i] = sub + vocal + beatBurst + sideL
+                buf[2 * i + 1] = sub + vocal + beatBurst + sideR
+            }
+            dsp.process(buf, frames)
+            assertTrue("SPATIAL_3D produced NaN", buf.none { it.isNaN() })
+            assertTrue("SPATIAL_3D clipped: ${buf.maxOf { abs(it) }}", buf.all { abs(it) <= 1f })
+            return snaps
         }
-        dsp.process(buf, frames)
-        assertTrue("SPATIAL_3D produced NaN", buf.none { it.isNaN() })
-        assertTrue("SPATIAL_3D clipped: ${buf.maxOf { abs(it) }}", buf.all { abs(it) <= 1f })
 
-        val earlyVocal = telemetrySnapshots.firstOrNull { it.active }?.stems?.find { it.id == "vocal" }
-        val settledVocal = telemetrySnapshots.lastOrNull { it.active }?.stems?.find { it.id == "vocal" }
-        assertTrue("Expected telemetry snapshots from SpatialStemEngine", earlyVocal != null && settledVocal != null)
+        val songA = runSong("track_alpha_calm_indie")
+        val songB = runSong("track_beta_edm_anthem")
+        assertTrue(songA.isNotEmpty() && songB.isNotEmpty())
+
+        // 1. Unique layout per song (different drum/instrument coordinates)
+        val aDrums = songA.first().stems.find { it.id == "drums" }!!
+        val bDrums = songB.first().stems.find { it.id == "drums" }!!
+        val aInst = songA.first().stems.find { it.id == "instA" }!!
+        val bInst = songB.first().stems.find { it.id == "instA" }!!
         assertTrue(
-            "Expected vocal phrase to start in back-right hemisphere (was ${earlyVocal!!.azimuthDeg} deg, dist ${earlyVocal.distance})",
-            earlyVocal.azimuthDeg > 35f && earlyVocal.distance > 0.30f
+            "Expected distinct initial 3D placement per song",
+            aDrums.azimuthDeg != bDrums.azimuthDeg || aDrums.elevationDeg != bDrums.elevationDeg ||
+                aInst.azimuthDeg != bInst.azimuthDeg || aInst.elevationDeg != bInst.elevationDeg
         )
-        assertTrue(
-            "Expected vocal phrase to glide smoothly forward closer to listener (was ${settledVocal!!.azimuthDeg} deg, dist ${settledVocal.distance})",
-            settledVocal.distance < earlyVocal.distance && abs(settledVocal.azimuthDeg) < 28f
-        )
+
+        // 2. Comfort vocal motion cap: vocals stay gentle & centered without harsh ping-pong
+        val vocalAzimuths = songA.mapNotNull { it.stems.find { s -> s.id == "vocal" }?.azimuthDeg }
+        assertTrue("Vocal swung too wide (${vocalAzimuths.maxOf { abs(it) }})", vocalAzimuths.all { abs(it) <= 75f })
+
+        // 3. Peak section increases peakIntensity and drum intensityGain compared to calm verse
+        val earlyDrumGain = songA.take(10).maxOf { it.stems.find { s -> s.id == "drums" }!!.intensityGain }
+        val peakDrumGain = songA.takeLast(12).maxOf { it.stems.find { s -> s.id == "drums" }!!.intensityGain }
+        val peakMetric = songA.takeLast(12).maxOf { it.peakIntensity }
+        assertTrue("Expected higher peakIntensity ($peakMetric) and drum boost ($peakDrumGain vs $earlyDrumGain) at chorus peak",
+            peakMetric > 0.35f && peakDrumGain >= earlyDrumGain)
     }
 }
