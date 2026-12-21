@@ -1,7 +1,7 @@
 {
-  "versionName": "3.0.7",
-  "versionCode": 49,
-  "minimumVersionCode": 49,
-  "apkUrl": "https://github.com/shubhthakkar06/Lumn/releases/download/v3.0.7/Lumn.apk",
+  "versionName": "3.0.8",
+  "versionCode": 50,
+  "minimumVersionCode": 50,
+  "apkUrl": "https://github.com/shubhthakkar06/Lumn/releases/download/v3.0.8/Lumn.apk",
   "releaseNotes": "Rivara 3.0.8: Lookahead STFT 5-stem separation & dynamic 3D trajectory sound engine with Live Stem Radar, plus Spotify Liked Songs import via Exportify CSV, Spotify YourLibrary.json, copied track links, and PKCE connect."
 }
