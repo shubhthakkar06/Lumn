@@ -82,7 +82,11 @@ class TrackMatchingPakistaniAndGenderTest {
         val router = ProviderRouter(providers = emptyList())
         val male = SongInfo("YU2ZRXxWRxQ", "Jag Ghoomeya (From \"Sultan\")", "Vishal and Sheykhar, Rahat Fateh Ali Khan", "", popularityScore = 801_000_000L)
         val female = SongInfo("h05oaEH4EXM", "Jag Ghoomeya (Female) (From \"Sultan\")", "Vishal and Sheykhar, Neha Bhasin", "", popularityScore = 54_000_000L)
+        val femaleNoTag = SongInfo("saavn_rFwlT5Um", "Jag Ghoomeya (From \"Sultan\")", "Neha Bhasin, Vishal & Shekhar, Irshad Kamil", "", popularityScore = 9_290_455L)
+        val obscureCover = SongInfo("saavn_o8x9je4L", "Jag Ghoomeya", "Aajam Malik", "", popularityScore = 12_612L)
         assertTrue(router.relevance("jag ghoomeya", male) > router.relevance("jag ghoomeya", female))
+        assertTrue(router.relevance("jag ghoomeya", male) > router.relevance("jag ghoomeya", femaleNoTag))
+        assertTrue(router.relevance("jag ghoomeya", male) > router.relevance("jag ghoomeya", obscureCover))
         assertTrue(router.relevance("jag ghoomeya female", female) > router.relevance("jag ghoomeya female", male))
     }
 

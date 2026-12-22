@@ -44,13 +44,21 @@ object MediaCacheProvider {
         return databaseProvider!!
     }
 
+    private const val STREAM_CACHE_EPOCH = 2
+
     @Synchronized
     fun getSimpleCache(context: Context): SimpleCache {
         if (downloadCache == null) {
-            val cacheDir = File(context.applicationContext.cacheDir, "media3_shared_cache")
+            val appCtx = context.applicationContext
+            val cacheDir = File(appCtx.cacheDir, "media3_shared_cache")
+            val prefs = appCtx.getSharedPreferences("rivara_cache_meta", Context.MODE_PRIVATE)
+            if (prefs.getInt("stream_cache_epoch", 1) < STREAM_CACHE_EPOCH) {
+                runCatching { cacheDir.deleteRecursively() }
+                prefs.edit().putInt("stream_cache_epoch", STREAM_CACHE_EPOCH).apply()
+            }
             if (!cacheDir.exists()) cacheDir.mkdirs()
             val evictor = LeastRecentlyUsedCacheEvictor(500 * 1024 * 1024L) // 500 MB LRU
-            downloadCache = SimpleCache(cacheDir, evictor, getDatabaseProvider(context))
+            downloadCache = SimpleCache(cacheDir, evictor, getDatabaseProvider(appCtx))
         }
         return downloadCache!!
     }

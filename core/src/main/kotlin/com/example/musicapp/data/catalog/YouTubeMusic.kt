@@ -48,8 +48,15 @@ object YouTubeMusic {
     suspend fun artistSongs(artistName: String, limit: Int = 25): List<SongInfo> {
         val wanted = artistName.trim().lowercase()
         if (wanted.isBlank()) return emptyList()
-        return searchSongs(artistName, 40)
-            .filter { song -> song.artist.split(",", "&").any { it.trim().lowercase() == wanted } }
+        fun matchesArtist(song: SongInfo): Boolean =
+            song.artist.split(",", "&").any { it.trim().lowercase() == wanted }
+
+        val base = searchSongs(artistName, 40).filter(::matchesArtist)
+        val combined = if (base.size < limit) {
+            (base + searchSongs("$artistName hits", 30).filter(::matchesArtist))
+        } else base
+        return combined
+            .distinctBy { it.videoId }
             .sortedByDescending { it.popularityScore }
             .distinctBy { it.title.lowercase().replace(Regex("\\s*\\(.*?\\)"), "") }
             .take(limit)

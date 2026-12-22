@@ -102,16 +102,21 @@ class ProviderRouter(
 
     internal fun relevance(query: String, song: SongInfo): Int {
         val q = normalize(query)
+        val rawCore = song.title.replace(
+            Regex("\\s*\\((?:from|original motion picture[^)]*)[^)]*\\)|\\s*-\\s*from\\s+.*$", RegexOption.IGNORE_CASE),
+            ""
+        )
         val title = normalize(song.title)
+        val coreTitle = normalize(rawCore).ifBlank { title }
         val artist = normalize(song.artist)
         if (q.isBlank()) return 0
         // "song artist" and "artist song" queries count as exact matches too.
-        val combined = "$title $artist"
-        val reversed = "$artist $title"
+        val combined = "$coreTitle $artist"
+        val reversed = "$artist $coreTitle"
         var score = when {
-            title == q || combined == q || reversed == q -> 100
+            title == q || coreTitle == q || combined == q || reversed == q -> 100
             combined.startsWith(q) || reversed.startsWith(q) -> 85
-            title.startsWith(q) -> 85
+            title.startsWith(q) || coreTitle.startsWith(q) -> 85
             title.contains(q) -> 75
             artist == q -> 68
             artist.contains(q) -> 58
@@ -185,7 +190,7 @@ class ProviderRouter(
             }
 
         // Tier 1: Fast parallel query on primary music catalogs (Saavn + YouTube Music).
-        val resultsByProvider = queryProviders(primary, trimmed, ytTimeoutMs = 2_800L, otherTimeoutMs = 2_200L).toMutableList()
+        val resultsByProvider = queryProviders(primary, trimmed, ytTimeoutMs = 5_000L, otherTimeoutMs = 3_200L).toMutableList()
 
         // Tier 2a: Spelling-normalized variant only when exact query yielded sparse hits.
         val primaryCount = resultsByProvider.sumOf { it.second.size }
