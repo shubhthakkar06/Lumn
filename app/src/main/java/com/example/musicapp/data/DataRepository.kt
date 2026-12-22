@@ -14,6 +14,8 @@ import java.util.concurrent.ConcurrentHashMap
 interface DataRepository {
     suspend fun searchSongs(query: String): List<SongInfo>
     suspend fun getStreamUrl(videoId: String, songTitle: String? = null, artist: String? = null, durationSeconds: Long = 0L): String?
+    suspend fun getFreshStreamUrl(videoId: String, songTitle: String? = null, artist: String? = null, durationSeconds: Long = 0L, preferCompatibilityQuality: Boolean = false): String? =
+        getStreamUrl(videoId, songTitle, artist, durationSeconds)
     suspend fun getFallbackStreamUrl(videoId: String, songTitle: String? = null, artist: String? = null, durationSeconds: Long = 0L): String? =
         getStreamUrl(videoId, songTitle, artist, durationSeconds)
     /** URL for saving a song to the device, at the user's download quality. */
@@ -101,6 +103,25 @@ class DefaultDataRepository(private val context: Context) : DataRepository {
             deferred.await()
         } finally {
             inFlightRequests.remove(cacheKey, deferred)
+        }
+    }
+
+    override suspend fun getFreshStreamUrl(
+        videoId: String,
+        songTitle: String?,
+        artist: String?,
+        durationSeconds: Long,
+        preferCompatibilityQuality: Boolean
+    ): String? {
+        if (SettingsManager.getInstance(context).offlineMode.value) return null
+        providerRouter.invalidateCache(videoId, songTitle, artist)
+        val q = if (preferCompatibilityQuality) StreamQuality.NORMAL else streamingQuality()
+        return when (val res = providerRouter.resolveStream(videoId, songTitle, artist, durationSeconds, quality = q)) {
+            is StreamResult.Success -> {
+                lastProvider[videoId] = res.providerName
+                res.streamUrl
+            }
+            is StreamResult.Failure -> null
         }
     }
 

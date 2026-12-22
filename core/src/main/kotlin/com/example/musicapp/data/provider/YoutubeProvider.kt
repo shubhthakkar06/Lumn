@@ -72,37 +72,74 @@ class YoutubeProvider : MusicProvider {
         results
     }
 
-    private fun extractStream(vid: String, quality: StreamQuality = StreamQuality.HIGH): Pair<String, Int>? {
-        return try {
-            val streamExtractor = ServiceList.YouTube.getStreamExtractor("https://www.youtube.com/watch?v=$vid")
-            streamExtractor.fetchPage()
-            val progressive = streamExtractor.audioStreams
-                .filter { !it.content.isNullOrBlank() && it.deliveryMethod == org.schabi.newpipe.extractor.stream.DeliveryMethod.PROGRESSIVE_HTTP }
-                .ifEmpty { streamExtractor.audioStreams.filter { !it.content.isNullOrBlank() } }
-            val targetBps = quality.kbps * 1000
-            val chosen = if (quality == StreamQuality.HIGH || quality == StreamQuality.LOSSLESS) {
-                progressive.maxByOrNull { stream ->
-                    val bps = stream.bitrate.takeIf { it > 0 } ?: (stream.averageBitrate.coerceAtLeast(0) * 1000)
-                    val fmtName = stream.format?.name.orEmpty()
-                    val codecBonus = if (fmtName.contains("OPUS", ignoreCase = true) && bps >= 120_000) 24_000 else 0
-                    bps + codecBonus
-                }
-            } else {
-                progressive.filter { it.bitrate in 1..targetBps }.maxByOrNull { it.bitrate }
-                    ?: progressive.minByOrNull { it.bitrate }
-            }
-            val url = chosen?.content ?: streamExtractor.videoStreams.firstOrNull { !it.content.isNullOrBlank() }?.content ?: return null
-            val chosenKbps = chosen?.let {
-                when {
-                    it.averageBitrate in 1..10_000 -> it.averageBitrate
-                    it.bitrate > 0 -> it.bitrate / 1000
-                    else -> 128
-                }
-            } ?: 128
-            url to chosenKbps.coerceAtLeast(64)
-        } catch (e: Exception) {
-            null
+    private fun probeAudioUrl(url: String): Boolean = runCatching {
+        val req = okhttp3.Request.Builder()
+            .url(url)
+            .header("User-Agent", OkHttpDownloader.DESKTOP_USER_AGENT)
+            .header("Accept", "*/*")
+            .header("Range", "bytes=0-1023")
+            .build()
+        OkHttpDownloader.SHARED_CLIENT.newCall(req).execute().use { resp ->
+            val ct = resp.body?.contentType()?.let { "${it.type}/${it.subtype}" }.orEmpty().lowercase()
+            resp.isSuccessful && !ct.startsWith("text/") && !ct.contains("html") && !ct.contains("json")
         }
+    }.getOrDefault(false)
+
+    private fun extractStream(vid: String, quality: StreamQuality = StreamQuality.HIGH): Pair<String, Int>? {
+        for (attempt in 0..1) {
+            try {
+                val streamExtractor = ServiceList.YouTube.getStreamExtractor("https://www.youtube.com/watch?v=$vid")
+                streamExtractor.fetchPage()
+                val progressive = streamExtractor.audioStreams
+                    .filter { !it.content.isNullOrBlank() && it.deliveryMethod == org.schabi.newpipe.extractor.stream.DeliveryMethod.PROGRESSIVE_HTTP }
+                    .ifEmpty { streamExtractor.audioStreams.filter { !it.content.isNullOrBlank() } }
+                val targetBps = quality.kbps * 1000
+                fun trueBps(s: org.schabi.newpipe.extractor.stream.AudioStream): Int =
+                    s.averageBitrate.takeIf { it in 1..2_000 }?.times(1000) ?: s.bitrate.coerceAtLeast(0)
+
+                val ranked = if (quality == StreamQuality.HIGH || quality == StreamQuality.LOSSLESS) {
+                    progressive.sortedByDescending { stream ->
+                        val bps = trueBps(stream)
+                        val fmtName = stream.format?.name.orEmpty()
+                        val codecBonus = if (fmtName.contains("OPUS", ignoreCase = true) && bps >= 120_000) 24_000 else 0
+                        bps + codecBonus
+                    }
+                } else {
+                    val under = progressive.filter { trueBps(it) in 1..targetBps }.sortedByDescending { trueBps(it) }
+                    val over = progressive.filter { trueBps(it) > targetBps }.sortedBy { trueBps(it) }
+                    val unknown = progressive.filter { trueBps(it) <= 0 }
+                    under + over + unknown
+                }
+
+                // Verify top candidates so HTTP 403 streams (e.g. restricted itag) fall forward automatically.
+                for (cand in ranked.take(4)) {
+                    val u = cand.content ?: continue
+                    if (ranked.size == 1 || probeAudioUrl(u)) {
+                        val kbps = cand.averageBitrate.takeIf { it in 1..2_000 }
+                            ?: (cand.bitrate / 1000).takeIf { it > 0 }
+                            ?: 128
+                        return u to kbps.coerceAtLeast(64)
+                    }
+                }
+
+                // Last-resort candidate if all probes failed transiently or video-only fallback
+                val fallbackUrl = ranked.firstNotNullOfOrNull { stream ->
+                    stream.content?.takeIf { it.isNotBlank() }?.let { url ->
+                        val kbps = stream.averageBitrate.takeIf { it in 1..2_000 } ?: 128
+                        url to kbps.coerceAtLeast(64)
+                    }
+                }
+                if (fallbackUrl != null) return fallbackUrl
+                val vUrl = streamExtractor.videoStreams.firstOrNull { !it.content.isNullOrBlank() }?.content
+                if (vUrl != null) return vUrl to 128
+                return null
+            } catch (e: org.schabi.newpipe.extractor.exceptions.ContentNotAvailableException) {
+                return null
+            } catch (e: Exception) {
+                if (attempt == 1) return null
+            }
+        }
+        return null
     }
 
     override suspend fun resolveStream(
@@ -131,26 +168,50 @@ class YoutubeProvider : MusicProvider {
         // 3. Try direct videoId extraction first
         var stream = if (!ytVideoId.isNullOrBlank()) extractStream(ytVideoId, quality) else null
 
-        // 4. If direct extraction failed (e.g. video unavailable/restricted), fall back to searching title + artist
+        // 4. If direct extraction failed (or non-YouTube trackRef such as spotify_/saavn_), search YouTube Music
         if (stream == null && (!title.isNullOrBlank() || !artist.isNullOrBlank())) {
-            val q = listOfNotNull(title, artist).joinToString(" ")
-            try {
-                val searchResults = search(q)
-                val wantedTitle = TrackMatching.normalize(title.orEmpty())
-                val wantedArtist = TrackMatching.normalize(artist.orEmpty())
-                val fallbackVid = searchResults
-                    .map { candidate -> candidate to titleMatch(wantedTitle, TrackMatching.normalize(candidate.title), wantedArtist, TrackMatching.normalize(candidate.artist), durationSeconds, candidate.durationSeconds) }
-                    .filter { (_, score) -> score >= 0.77 }
-                    .maxByOrNull { it.second }
-                    ?.first?.videoId
-                if (!fallbackVid.isNullOrBlank() && fallbackVid != ytVideoId) {
-                    stream = extractStream(fallbackVid, quality)
-                    if (stream != null) {
-                        ytVideoId = fallbackVid
+            val primaryArtist = artist?.split(",", "&", "feat.", "ft.", " with ")?.firstOrNull()?.trim()
+            val queries = listOfNotNull(
+                listOfNotNull(title, artist).joinToString(" ").takeIf { it.isNotBlank() },
+                listOfNotNull(title, primaryArtist).joinToString(" ").takeIf { it.isNotBlank() }
+            ).distinct()
+            val wantedTitle = TrackMatching.normalize(title.orEmpty())
+            val wantedArtist = TrackMatching.normalize(artist.orEmpty())
+            outer@ for (q in queries) {
+                try {
+                    val searchResults = search(q)
+                    val topMatches = searchResults
+                        .asSequence()
+                        .filter { it.videoId != ytVideoId }
+                        .filter { cand ->
+                            TrackMatching.normalize(artist.orEmpty()).isBlank() ||
+                                !TrackMatching.hasConflictingPerformerSegment(artist.orEmpty(), cand.artist)
+                        }
+                        .map { candidate ->
+                            candidate to titleMatch(
+                                wantedTitle,
+                                TrackMatching.normalize(candidate.title),
+                                wantedArtist,
+                                TrackMatching.normalize(candidate.artist),
+                                durationSeconds,
+                                candidate.durationSeconds
+                            )
+                        }
+                        .filter { (_, score) -> score >= 0.75 }
+                        .sortedByDescending { it.second }
+                        .take(3)
+                        .toList()
+                    for ((match, _) in topMatches) {
+                        val extracted = extractStream(match.videoId, quality)
+                        if (extracted != null) {
+                            stream = extracted
+                            ytVideoId = match.videoId
+                            break@outer
+                        }
                     }
+                } catch (e: Exception) {
+                    e.printStackTrace()
                 }
-            } catch (e: Exception) {
-                e.printStackTrace()
             }
         }
 
@@ -191,8 +252,16 @@ class YoutubeProvider : MusicProvider {
                 actual.any { cand -> TrackMatching.tokenMatches(token, cand) }
             }.toDouble() / tokens.size
         }
-        val versionWords = listOf("live", "remix", "slowed", "reverb", "acoustic", "instrumental", "karaoke", "cover", "sped", "lofi", "garba", "unplugged")
-        if (versionWords.any { word -> actualTitle.contains(word) != wantedTitle.contains(word) }) return 0.0
+        if (wantedArtist.isNotBlank() && artistScore < 0.45) return 0.0
+        val versionWords = listOf(
+            "live", "remix", "slowed", "reverb", "acoustic", "instrumental", "karaoke",
+            "cover", "sped", "lofi", "garba", "unplugged", "female", "male", "duet", "jhankar", "salman", "reprise"
+        )
+        if (versionWords.any { word ->
+                val re = Regex("\\b${Regex.escape(word)}\\b")
+                re.containsMatchIn(actualTitle) != re.containsMatchIn(wantedTitle)
+            }
+        ) return 0.0
         val durationScore = if (wantedDuration > 0L && actualDuration > 0L) {
             val difference = kotlin.math.abs(wantedDuration - actualDuration)
             if (difference > maxOf(22L, (wantedDuration * 0.18).toLong())) return 0.0

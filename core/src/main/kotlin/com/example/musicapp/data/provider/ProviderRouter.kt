@@ -13,11 +13,7 @@ import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.TimeUnit
 
 class ProviderRouter(
-    private val httpClient: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(5, TimeUnit.SECONDS)
-        .readTimeout(5, TimeUnit.SECONDS)
-        .callTimeout(8, TimeUnit.SECONDS)
-        .build(),
+    private val httpClient: OkHttpClient = com.example.musicapp.data.network.OkHttpDownloader.SHARED_CLIENT,
     providers: List<MusicProvider> = emptyList()
 ) {
     private val saavnProvider = SaavnProvider(httpClient)
@@ -145,7 +141,8 @@ class ProviderRouter(
         val versionWords = listOf(
             "cover", "karaoke", "remix", "instrumental", "lofi", "lo fi",
             "slowed", "reverb", "sped up", "8d", "piano", "pianoforte",
-            "acoustic", "live", "mashup", "ringtone", "nightcore", "bass boosted"
+            "acoustic", "live", "mashup", "ringtone", "nightcore", "bass boosted",
+            "female", "male", "duet", "jhankar", "salman"
         )
         versionWords.forEach { word ->
             val pattern = Regex("\\b${Regex.escape(word)}\\b")
@@ -265,7 +262,7 @@ class ProviderRouter(
 
         for (provider in providers) {
             try {
-                val timeoutMs = if (provider.name == "YouTube") 10_000L else 4_500L
+                val timeoutMs = if (provider.name == "YouTube") 18_000L else 5_500L
                 val result = withTimeoutOrNull(timeoutMs) {
                     provider.resolveStream(trackRef, title, artist, durationSeconds, quality)
                 }

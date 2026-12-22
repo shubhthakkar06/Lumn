@@ -34,6 +34,7 @@ class TrackDataSource(
     private val repository: DataRepository,
     private val cache: Cache?,
     private val cachedFactory: DataSource.Factory,
+    private val refreshRequested: MutableSet<String>,
     private val fallbackRequested: Set<String>
 ) : DataSource {
 
@@ -89,15 +90,20 @@ class TrackDataSource(
         if (SettingsManager.getInstance(context).offlineMode.value) {
             throw TrackUnavailableException("Offline mode: \"${ref.title}\" isn't downloaded.")
         }
+        val isRetry = ref.id in fallbackRequested || ref.id in refreshRequested
         val url = ref.episodeUrl
-            ?: (if (ref.id !in fallbackRequested) com.example.musicapp.data.catalog.VideoMatch.cachedAudioStreamUrl(ref.id) else null)
+            ?: (if (!isRetry) com.example.musicapp.data.catalog.VideoMatch.cachedAudioStreamUrl(ref.id) else null)
             ?: runBlocking {
             withTimeoutOrNull(RESOLVE_TIMEOUT_MS) {
-                if (ref.id in fallbackRequested) {
-                    repository.getFallbackStreamUrl(ref.id, ref.title, ref.artist, ref.durationSeconds)
-                } else {
-                    repository.getStreamUrl(ref.id, ref.title, ref.artist, ref.durationSeconds)
-                        ?: repository.getFallbackStreamUrl(ref.id, ref.title, ref.artist, ref.durationSeconds)
+                when {
+                    ref.id in fallbackRequested ->
+                        repository.getFallbackStreamUrl(ref.id, ref.title, ref.artist, ref.durationSeconds)
+                    refreshRequested.remove(ref.id) ->
+                        repository.getFreshStreamUrl(ref.id, ref.title, ref.artist, ref.durationSeconds, preferCompatibilityQuality = true)
+                            ?: repository.getFallbackStreamUrl(ref.id, ref.title, ref.artist, ref.durationSeconds)
+                    else ->
+                        repository.getStreamUrl(ref.id, ref.title, ref.artist, ref.durationSeconds)
+                            ?: repository.getFallbackStreamUrl(ref.id, ref.title, ref.artist, ref.durationSeconds)
                 }
             }
         } ?: throw TrackUnavailableException("Couldn't find a playable source for \"${ref.title}\".")
@@ -138,11 +144,13 @@ class TrackDataSource(
         private val cache: Cache?,
         private val cachedFactory: DataSource.Factory
     ) : DataSource.Factory {
+        /** Track IDs whose next load should re-extract a fresh stream from the current provider. */
+        val refreshRequested: MutableSet<String> = ConcurrentHashMap.newKeySet()
         /** Track IDs whose next load should skip the provider that just failed. */
         val fallbackRequested: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
         override fun createDataSource(): DataSource =
-            TrackDataSource(context, repository, cache, cachedFactory, fallbackRequested)
+            TrackDataSource(context, repository, cache, cachedFactory, refreshRequested, fallbackRequested)
     }
 
     companion object {

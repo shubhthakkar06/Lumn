@@ -753,13 +753,14 @@ object SpotifyPlaylistImporter {
 /** Match identity to Rivara's catalog without requiring identical artist spelling. */
 internal object SpotifyTrackMatcher {
     private val distinctVersionTerms = setOf(
-        "remix", "live", "acoustic", "instrumental", "karaoke", "cover", "sped", "slowed", "garba", "unplugged", "remaster", "edit", "demo"
+        "remix", "live", "acoustic", "instrumental", "karaoke", "cover", "sped", "slowed",
+        "garba", "unplugged", "remaster", "edit", "demo", "female", "male", "duet", "jhankar", "salman", "reprise", "8d"
     )
 
     fun bestMatch(track: SpotifyImportedTrack, candidates: List<SongInfo>): SongInfo? = candidates
         .mapNotNull { candidate -> score(track, candidate)?.let { candidate to it } }
         .maxWithOrNull(compareBy<Pair<SongInfo, Double>> { it.second }
-            .thenBy { !it.first.audioStreamUrl.isNullOrBlank() })
+            .thenBy { it.first.popularityScore })
         ?.first
 
     private fun score(source: SpotifyImportedTrack, candidate: SongInfo): Double? {
@@ -770,6 +771,10 @@ internal object SpotifyTrackMatcher {
         val sourceVersions = versionTerms(sourceTitle)
         val candidateVersions = versionTerms(candidateTitle)
         if (candidateVersions.any { it !in sourceVersions }) return null
+        if (sourceVersions.any { it !in candidateVersions }) return null
+        if (source.artists.isNotBlank() &&
+            com.example.musicapp.data.provider.TrackMatching.hasConflictingPerformerSegment(source.artists, candidate.artist)
+        ) return null
 
         val titleEdit = similarity(sourceTitle, candidateTitle)
         val sourceTokens = sourceTitle.split(' ').filter(String::isNotBlank).toSet()
@@ -778,14 +783,18 @@ internal object SpotifyTrackMatcher {
         val titleScore = titleEdit * 0.6 + tokenCoverage * 0.4
         val artistTokens = normalize(source.artists).split(' ').filter { it.length > 1 }.toSet()
         val candidateArtistTokens = normalize(candidate.artist).split(' ').filter { it.length > 1 }.toSet()
-        val artistOverlap = artistTokens.intersect(candidateArtistTokens).size.toDouble() / artistTokens.size.coerceAtLeast(1)
+        val artistOverlap = if (artistTokens.isEmpty()) 0.5 else {
+            artistTokens.count { tok ->
+                candidateArtistTokens.any { cand -> com.example.musicapp.data.provider.TrackMatching.tokenMatches(tok, cand) }
+            }.toDouble() / artistTokens.size
+        }
         val durationDelta = if (source.durationSeconds > 0 && candidate.durationSeconds > 0) {
             kotlin.math.abs(source.durationSeconds - candidate.durationSeconds)
         } else null
         val durationClose = durationDelta != null && durationDelta <= maxOf(8L, source.durationSeconds / 30L)
 
         if (titleScore < 0.75) return null
-        if (artistOverlap < 0.15 && titleScore < 0.95) return null
+        if (artistTokens.isNotEmpty() && artistOverlap < 0.30) return null
 
         val durationScore = when {
             durationDelta == null -> 0.5

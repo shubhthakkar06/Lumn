@@ -1,7 +1,7 @@
 {
-  "versionName": "3.0.9",
-  "versionCode": 51,
-  "minimumVersionCode": 51,
-  "apkUrl": "https://github.com/shubhthakkar06/Lumn/releases/download/v3.0.9/Lumn.apk",
-  "releaseNotes": "Rivara 3.0.9: Comfort-tuned dynamic 3D spherical soundstage (top/bottom/left/right/front/back), song-unique acoustic stage director with automatic peak beat boost, zero ear-fatigue ITD taper & velocity caps."
+  "versionName": "3.0.10",
+  "versionCode": 52,
+  "minimumVersionCode": 52,
+  "apkUrl": "https://github.com/shubhthakkar06/Lumn/releases/download/v3.0.10/Lumn.apk",
+  "releaseNotes": "Rivara 3.0.10: Fixed playback & downloads for Pakistani artists (Atif Aslam, Rahat Fateh Ali Khan, Hona Tha Pyar), 403/timeout auto-recovery across YouTube audio formats, and strict Male vs Female singer matching for Jag Ghoomeya."
 }

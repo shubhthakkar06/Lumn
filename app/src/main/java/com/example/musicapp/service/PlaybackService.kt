@@ -64,7 +64,9 @@ class PlaybackService : MediaLibraryService() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val mainHandler = Handler(Looper.getMainLooper())
 
-    // Error recovery: one provider fallback per track, then skip; stop after a run of failures.
+    // Error recovery: first refresh the stream URL on the same provider (e.g. expired/403 YouTube URL),
+    // then fall back to an alternate provider, then skip; stop after a run of failures.
+    private val refreshTried = mutableSetOf<String>()
     private val fallbackTried = mutableSetOf<String>()
     private var consecutiveFailures = 0
 
@@ -538,7 +540,16 @@ class PlaybackService : MediaLibraryService() {
         android.util.Log.w("PlaybackService", "Playback error on $id: ${error.errorCodeName}", error)
         val unavailable = generateSequence<Throwable>(error) { it.cause }.any { it is TrackUnavailableException }
 
-        // 1. Same track, different provider (and drop any partially cached bytes).
+        // 1. Fresh re-extraction on same provider (fixes transient 403/timeout on YouTube-only tracks).
+        if (!unavailable && refreshTried.add(id)) {
+            dataSourceFactory.refreshRequested += id
+            runCatching { MediaCacheProvider.getSimpleCache(this).removeResource(id) }
+            p.prepare()
+            p.play()
+            return
+        }
+
+        // 2. Alternate provider fallback (and drop any partially cached bytes).
         if (!unavailable && fallbackTried.add(id)) {
             dataSourceFactory.fallbackRequested += id
             runCatching { MediaCacheProvider.getSimpleCache(this).removeResource(id) }

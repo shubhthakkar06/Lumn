@@ -290,7 +290,10 @@ class MusicDownloadManager private constructor(private val context: Context) {
         suspend fun tryUrl(url: String?): Pair<String, Long>? {
             if (url.isNullOrBlank() || url.startsWith("file://") || !tried.add(url)) return null
             val outcome = if (url.contains("googlevideo.com", ignoreCase = true)) {
-                downloadRangeChunked(song.videoId, url, tempFile)
+                downloadRangeChunked(song.videoId, url, tempFile) ?: run {
+                    tempFile.delete()
+                    downloadSingle(song.videoId, url, tempFile)
+                }
             } else {
                 downloadSingle(song.videoId, url, tempFile)
             }
@@ -308,7 +311,13 @@ class MusicDownloadManager private constructor(private val context: Context) {
         }.getOrNull()
         tryUrl(primary)?.let { return it }
 
-        // 3. Immediate fallback provider (e.g. Saavn <-> YouTube) without waiting for WorkManager backoff.
+        // 3. Re-extract fresh stream (e.g. M4A compatibility / different CDN URL) before abandoning primary provider.
+        val refreshed = runCatching {
+            repository.getFreshStreamUrl(song.videoId, song.title, song.artist, song.durationSeconds, preferCompatibilityQuality = true)
+        }.getOrNull()
+        tryUrl(refreshed)?.let { return it }
+
+        // 4. Immediate fallback provider (e.g. Saavn <-> YouTube) without waiting for WorkManager backoff.
         val fallback = runCatching {
             repository.getFallbackStreamUrl(song.videoId, song.title, song.artist, song.durationSeconds)
         }.getOrNull()

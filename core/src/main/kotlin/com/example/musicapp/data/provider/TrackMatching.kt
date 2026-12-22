@@ -13,8 +13,11 @@ object TrackMatching {
 
     private val versionWords = listOf(
         "live", "remix", "slowed", "reverb", "acoustic", "instrumental", "karaoke",
-        "cover", "sped", "lofi", "lo fi", "garba", "unplugged"
+        "cover", "sped", "lofi", "lo fi", "garba", "unplugged",
+        "female", "male", "duet", "jhankar", "reprise", "salman", "8d"
     )
+
+    private val artistStopWords = setOf("and", "feat", "featuring", "ft", "with", "the", "official", "music")
 
     fun confidence(queryTitle: String, queryArtist: String, queryDurationSeconds: Long, candidate: SongInfo): Double {
         val wantedTitle = normalize(queryTitle)
@@ -36,10 +39,11 @@ object TrackMatching {
             else -> tokenOverlap(wantedArtist, actualArtist)
         }
         if (artistScore < 0.45) return 0.0
+        if (wantedArtist.isNotBlank() && hasConflictingPerformerSegment(queryArtist, candidate.artist)) return 0.0
 
-        // Version words carry meaning (live/remix/slowed/garba edits): both sides must agree.
-        val wantedVersions = versionWords.filter { wantedTitle.contains(it) }
-        val candidateVersions = versionWords.filter { actualTitle.contains(it) }
+        // Version words carry meaning (live/remix/slowed/female/male edits): both sides must agree.
+        val wantedVersions = versionWords.filter { hasVersionWord(wantedTitle, it) }
+        val candidateVersions = versionWords.filter { hasVersionWord(actualTitle, it) }
         if (candidateVersions.any { it !in wantedVersions }) return 0.0
         if (wantedVersions.any { it !in candidateVersions }) return 0.0
 
@@ -70,16 +74,60 @@ object TrackMatching {
         .replace(Regex("[^\\p{L}\\p{N}]+"), " ")
         .trim()
 
+    private fun hasVersionWord(normalizedText: String, word: String): Boolean {
+        return Regex("\\b${Regex.escape(word)}\\b", RegexOption.IGNORE_CASE).containsMatchIn(normalizedText)
+    }
+
+    /**
+     * Prevents matching a female/different vocalist cover onto a male original when both share a
+     * music director credit (e.g. "Vishal & Shekhar, Rahat Fateh Ali Khan" vs "Vishal & Shekhar, Neha Bhasin").
+     */
+    fun hasConflictingPerformerSegment(wantedRaw: String, candidateRaw: String): Boolean {
+        fun segmentsOf(raw: String): List<List<String>> = raw
+            .split(Regex("[,&/;]|\\band\\b|\\bfeat(?:uring)?\\.?\\b|\\bft\\.?\\b|\\bwith\\b", RegexOption.IGNORE_CASE))
+            .map { seg ->
+                normalize(seg).split(Regex("\\s+")).filter { it.length > 1 && it !in artistStopWords }
+            }
+            .filter { it.isNotEmpty() }
+
+        val wantedSegs = segmentsOf(wantedRaw)
+        val candSegs = segmentsOf(candidateRaw)
+        if (wantedSegs.isEmpty() || candSegs.isEmpty()) return false
+        val candTokens = candSegs.flatten().toSet()
+        // If any multi-word featured artist segment in the wanted credits (e.g. "Rahat Fateh Ali Khan")
+        // is completely absent from candidate credits while the candidate introduces a different
+        // multi-word artist (e.g. "Neha Bhasin"), reject the swap.
+        val missingDistinctSinger = wantedSegs.any { seg ->
+            seg.size >= 3 && seg.none { tok -> candTokens.any { cand -> tokenMatches(tok, cand) } }
+        }
+        val wantedTokens = wantedSegs.flatten().toSet()
+        val extraDistinctSinger = candSegs.any { seg ->
+            seg.size >= 2 && seg.none { tok -> wantedTokens.any { w -> tokenMatches(tok, w) } }
+        }
+        if (missingDistinctSinger && extraDistinctSinger) return true
+
+        // Also if every multi-word artist segment in `wanted` fails to match while `candidate` has
+        // unmatched singer segments, reject (covers 2-word solo lead replaced via composer overlap).
+        if (wantedSegs.size >= 2) {
+            val multiWanted = wantedSegs.filter { it.size >= 2 }
+            if (multiWanted.isNotEmpty() &&
+                multiWanted.all { seg -> seg.none { tok -> candTokens.any { c -> tokenMatches(tok, c) } } } &&
+                extraDistinctSinger
+            ) return true
+        }
+        return false
+    }
+
     private fun tokenOverlap(a: String, b: String): Double {
-        val wanted = a.split(Regex("\\s+")).filter { it.length > 1 }.toSet()
-        val found = b.split(Regex("\\s+")).filter { it.length > 1 }.toSet()
+        val wanted = a.split(Regex("\\s+")).filter { it.length > 1 && it !in artistStopWords }.toSet()
+        val found = b.split(Regex("\\s+")).filter { it.length > 1 && it !in artistStopWords }.toSet()
         if (wanted.isEmpty() || found.isEmpty()) return 0.0
         return wanted.count { token ->
             found.any { cand -> tokenMatches(token, cand) }
         }.toDouble() / wanted.size
     }
 
-    internal fun tokenMatches(token: String, cand: String): Boolean {
+    fun tokenMatches(token: String, cand: String): Boolean {
         if (cand == token || cand.startsWith(token) || token.startsWith(cand)) return true
         if (similarity(token, cand) >= 0.72) return true
         val pToken = phonetic(token)

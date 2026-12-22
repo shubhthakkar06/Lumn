@@ -30,11 +30,17 @@ object YouTubeMusic {
     private const val SONGS_PARAMS = "EgWKAQIIAWoKEAkQBRAKEAMQBA%3D%3D"
 
     private val json = Json { ignoreUnknownKeys = true }
-    private val http = OkHttpClient.Builder()
+    private val http = com.example.musicapp.data.network.OkHttpDownloader.SHARED_CLIENT
+        .newBuilder()
         .connectTimeout(5, TimeUnit.SECONDS)
         .readTimeout(6, TimeUnit.SECONDS)
         .callTimeout(8, TimeUnit.SECONDS)
         .build()
+
+    private fun defaultCountry(): String {
+        val code = java.util.Locale.getDefault().country
+        return if (code.length == 2 && code.all { it in 'A'..'Z' || it in 'a'..'z' }) code.uppercase() else "US"
+    }
 
     data class Credit(val name: String, val browseId: String)
 
@@ -56,7 +62,14 @@ object YouTubeMusic {
 
     suspend fun searchVideos(query: String, limit: Int = 10): List<SongInfo> = search(query, VIDEOS_PARAMS, limit)
 
-    private suspend fun search(query: String, params: String, limit: Int): List<SongInfo> = withContext(Dispatchers.IO) {
+    private suspend fun search(query: String, params: String, limit: Int): List<SongInfo> {
+        val glPrimary = defaultCountry()
+        val first = searchOnce(query, params, limit, glPrimary)
+        if (first.isNotEmpty() || glPrimary == "US") return first
+        return searchOnce(query, params, limit, "US")
+    }
+
+    private suspend fun searchOnce(query: String, params: String, limit: Int, gl: String): List<SongInfo> = withContext(Dispatchers.IO) {
         if (query.isBlank()) return@withContext emptyList()
         val body = buildJsonObject {
             putJsonObject("context") {
@@ -64,7 +77,7 @@ object YouTubeMusic {
                     put("clientName", "WEB_REMIX")
                     put("clientVersion", CLIENT_VERSION)
                     put("hl", "en")
-                    put("gl", "IN")
+                    put("gl", gl)
                 }
             }
             put("query", query)

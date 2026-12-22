@@ -15,7 +15,7 @@ object SearchResultDeduplicator {
     private val versionMarkers = listOf(
         Regex("\\bslow(?:ed)?(?:[ -]?(?:version|mix|reverb|garba))?\\b", RegexOption.IGNORE_CASE),
         Regex("\\b(?:fast[ -]?(?:version|mix|garba)|speed[ -]?up|sped[ -]?up|high[ -]?speed)\\b", RegexOption.IGNORE_CASE),
-        Regex("\\bacoustic\\b|\\bunplugged\\b|\\blive\\b|\\bremix\\b|\\breverb\\b|\\blo[ -]?fi\\b|\\binstrumental\\b|\\bkaraoke\\b|\\bcover\\b|\\bmashup\\b|\\breprise\\b|\\bextended(?:[ -]?mix)?\\b|\\bradio[ -]?edit\\b|\\bgarba\\b|\\bdandiya\\b|\\bdodhiya\\b", RegexOption.IGNORE_CASE),
+        Regex("\\bacoustic\\b|\\bunplugged\\b|\\blive\\b|\\bremix\\b|\\breverb\\b|\\blo[ -]?fi\\b|\\binstrumental\\b|\\bkaraoke\\b|\\bcover\\b|\\bmashup\\b|\\breprise\\b|\\bfemale\\b|\\bmale\\b|\\bduet\\b|\\bjhankar\\b|\\bextended(?:[ -]?mix)?\\b|\\bradio[ -]?edit\\b|\\bgarba\\b|\\bdandiya\\b|\\bdodhiya\\b", RegexOption.IGNORE_CASE),
         Regex("ધીમું|ધીમા|ધીમી|ઝડપી|ઝડપથી|ગરબા|દાંડિયા")
     )
 
