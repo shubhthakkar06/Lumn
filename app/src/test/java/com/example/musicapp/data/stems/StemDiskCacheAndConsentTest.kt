@@ -168,7 +168,7 @@ class StemDiskCacheAndConsentTest {
         }
     }
 
-    private fun resolveBundledFixture(): Triple<ByteArray, ByteArray, String> {
+    private fun resolveBundledFixture(): Triple<ByteArray, ByteArray, Pair<String, Boolean>> {
         val localDir = listOf(File("dist/models"), File("../dist/models")).firstOrNull { it.isDirectory }
         val localManifest = localDir?.let { File(it, "manifest.json") }?.takeIf { it.exists() }
         val localOnnx = localDir?.let { File(it, "htdemucs_6s_fp16.onnx") }?.takeIf { it.exists() }
@@ -176,7 +176,7 @@ class StemDiskCacheAndConsentTest {
             return Triple(
                 localManifest.readBytes(),
                 localOnnx.readBytes(),
-                "d7b8d90bb84e809b85fb5eb2eda29313e993cc0ed3f20e4718161728d2fc8d7a"
+                "d7b8d90bb84e809b85fb5eb2eda29313e993cc0ed3f20e4718161728d2fc8d7a" to false
             )
         }
         // On clean CI checkouts where gitignored dist/models does not exist, synthesize a
@@ -200,18 +200,23 @@ class StemDiskCacheAndConsentTest {
               ]
             }
         """.trimIndent().toByteArray(Charsets.UTF_8)
-        return Triple(manifestJson, syntheticModel, sha)
+        return Triple(manifestJson, syntheticModel, sha to true)
     }
 
     @Test
     fun bundledModelStreamsAssetVerifiesManifestShaAndKeepsSeparationConsent() = runTest {
-        val (manifestBytes, assetBytes, expectedSha) = resolveBundledFixture()
+        val (manifestBytes, assetBytes, shaInfo) = resolveBundledFixture()
+        val (expectedSha, isSynthetic) = shaInfo
 
         val am = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
         Shadows.shadowOf(am).setMemoryInfo(ActivityManager.MemoryInfo().apply { totalMem = 8L * 1024L * 1024L * 1024L })
         val consent = StemConsentSettings.getInstance(context)
         val manager = StemModelManager.getInstance(context)
         manager.isBundledBuildProvider = { true }
+        if (isSynthetic) {
+            val base = StemModelCatalog.DEFAULT_MODELS.first { it.id == "htdemucs_6s_fp16" }
+            manager.bundledDescriptorProvider = { base.copy(sha256 = expectedSha, approximateBytes = assetBytes.size.toLong()) }
+        }
         manager.bundledAssetOpener = { path ->
             when (path) {
                 "models/manifest.json" -> manifestBytes.inputStream()
@@ -252,16 +257,22 @@ class StemDiskCacheAndConsentTest {
         assertNull("Cached stems must be deleted on opt-out", cache.findForTrack("vid_bundled_test"))
         assertTrue("Bundled model file must remain available in bundled build", installed.exists())
         assertTrue(manager.state.value is ModelDownloadState.Ready)
+        manager.bundledDescriptorProvider = { StemModelCatalog.DEFAULT_MODELS.first { it.id == "htdemucs_6s_fp16" } }
     }
 
     @Test
     fun bundledModelCorruptHashFallsBackToDownloadWithSpecificError() = runTest {
-        val (manifestBytes, _, _) = resolveBundledFixture()
+        val (manifestBytes, assetBytes, shaInfo) = resolveBundledFixture()
+        val (expectedSha, isSynthetic) = shaInfo
         val am = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
         Shadows.shadowOf(am).setMemoryInfo(ActivityManager.MemoryInfo().apply { totalMem = 8L * 1024L * 1024L * 1024L })
         val consent = StemConsentSettings.getInstance(context)
         val manager = StemModelManager.getInstance(context)
         manager.isBundledBuildProvider = { true }
+        if (isSynthetic) {
+            val base = StemModelCatalog.DEFAULT_MODELS.first { it.id == "htdemucs_6s_fp16" }
+            manager.bundledDescriptorProvider = { base.copy(sha256 = expectedSha, approximateBytes = assetBytes.size.toLong()) }
+        }
         manager.bundledAssetOpener = { path ->
             when (path) {
                 "models/manifest.json" -> manifestBytes.inputStream()
@@ -271,16 +282,20 @@ class StemDiskCacheAndConsentTest {
         }
         manager.refreshStatus()
 
-        val installRes = manager.ensureBundledModelInstalledIfApplicable()
-        assertTrue("Corrupt bundled asset must fail verification", installRes.isFailure)
-        assertFalse("Must fall back to download flow after failure", manager.isBundledModeActive())
-        val errMsg = manager.bundledError.value.orEmpty()
-        assertTrue("Expected specific mismatch error, got: $errMsg", errMsg.contains("mismatch"))
+        try {
+            val installRes = manager.ensureBundledModelInstalledIfApplicable()
+            assertTrue("Corrupt bundled asset must fail verification", installRes.isFailure)
+            assertFalse("Must fall back to download flow after failure", manager.isBundledModeActive())
+            val errMsg = manager.bundledError.value.orEmpty()
+            assertTrue("Expected specific mismatch error, got: $errMsg", errMsg.contains("mismatch"))
 
-        // Fallback now enforces normal download consent gate
-        val fallbackErr = manager.ensureModelReady().exceptionOrNull()?.message.orEmpty()
-        assertTrue("Expected download consent gate after fallback, got: $fallbackErr", fallbackErr.contains("No consent"))
-        assertFalse(consent.consentGranted.value)
+            // Fallback now enforces normal download consent gate
+            val fallbackErr = manager.ensureModelReady().exceptionOrNull()?.message.orEmpty()
+            assertTrue("Expected download consent gate after fallback, got: $fallbackErr", fallbackErr.contains("No consent"))
+            assertFalse(consent.consentGranted.value)
+        } finally {
+            manager.bundledDescriptorProvider = { StemModelCatalog.DEFAULT_MODELS.first { it.id == "htdemucs_6s_fp16" } }
+        }
     }
 
     @Test

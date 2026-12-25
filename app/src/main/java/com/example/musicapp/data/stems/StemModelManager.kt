@@ -81,8 +81,12 @@ class StemModelManager private constructor(private val context: Context) {
 
     fun isBundledModeActive(): Boolean = isBundledBuildProvider() && !bundledFallbackToDownload
 
-    private fun bundledDescriptor(): StemModelDescriptor =
+    @Volatile
+    internal var bundledDescriptorProvider: () -> StemModelDescriptor = {
         StemModelCatalog.DEFAULT_MODELS.first { it.id == "htdemucs_6s_fp16" }
+    }
+
+    private fun bundledDescriptor(): StemModelDescriptor = bundledDescriptorProvider()
 
     fun deviceTotalRamMb(): Long {
         val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager ?: return 4_096L
