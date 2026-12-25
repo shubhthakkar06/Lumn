@@ -1,7 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
 
-    <style name="Theme.MusicApp" parent="android:Theme.Material.Light.NoActionBar" />
+    <style name="Theme.MusicApp" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@drawable/rivara_launch_background</item>
+        <item name="android:statusBarColor">#111B5B</item>
+        <item name="android:navigationBarColor">#31104A</item>
+    </style>
 
     <!-- Android Auto media app theme (Rivara cyan & emerald accent on deep dark) -->
     <style name="CarAppTheme" parent="android:Theme.Material.NoActionBar">

@@ -21,7 +21,8 @@ class YoutubeProvider : MusicProvider {
     override val name: String = "YouTube"
     override val isOfficial: Boolean = false
 
-    private val memoryStreamCache = ConcurrentHashMap<String, Pair<String, Int>>()
+    private data class CachedStreamUrl(val url: String, val kbps: Int, val expiresAtMs: Long)
+    private val memoryStreamCache = ConcurrentHashMap<String, CachedStreamUrl>()
 
     init {
         try {
@@ -170,13 +171,17 @@ class YoutubeProvider : MusicProvider {
         quality: StreamQuality
     ): StreamResult = withContext(Dispatchers.IO) {
         val cacheKey = "$trackRef@${quality.name}"
-        // 1. Direct memory cache check
-        memoryStreamCache[cacheKey]?.let {
-            return@withContext StreamResult.Success(
-                streamUrl = it.first,
-                providerName = name,
-                bitrateKbps = it.second
-            )
+        // 1. Direct memory cache check (45m TTL so expired CDN links never cause 403/404)
+        memoryStreamCache[cacheKey]?.let { cached ->
+            if (System.currentTimeMillis() < cached.expiresAtMs) {
+                return@withContext StreamResult.Success(
+                    streamUrl = cached.url,
+                    providerName = name,
+                    bitrateKbps = cached.kbps
+                )
+            } else {
+                memoryStreamCache.remove(cacheKey)
+            }
         }
 
         // 2. Identify target YouTube videoId if trackRef is an 11-char ID
@@ -236,8 +241,9 @@ class YoutubeProvider : MusicProvider {
         }
 
         if (stream != null && stream.first.isNotBlank()) {
-            memoryStreamCache[cacheKey] = stream
-            ytVideoId?.let { memoryStreamCache["$it@${quality.name}"] = stream }
+            val entry = CachedStreamUrl(stream.first, stream.second, System.currentTimeMillis() + 45 * 60 * 1000L)
+            memoryStreamCache[cacheKey] = entry
+            ytVideoId?.let { memoryStreamCache["$it@${quality.name}"] = entry }
             return@withContext StreamResult.Success(
                 streamUrl = stream.first,
                 providerName = name,
@@ -246,6 +252,10 @@ class YoutubeProvider : MusicProvider {
         }
 
         StreamResult.Failure("No stream found on YouTube for $trackRef", canRetryWithOtherProvider = true)
+    }
+
+    override fun invalidateStreamCache(trackRef: String, title: String?, artist: String?) {
+        memoryStreamCache.keys.removeIf { it.startsWith("$trackRef@") }
     }
 
     private fun titleMatch(wantedTitle: String, actualTitle: String, wantedArtist: String, actualArtist: String, wantedDuration: Long, actualDuration: Long): Double {

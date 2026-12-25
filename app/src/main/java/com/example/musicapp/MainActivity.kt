@@ -154,7 +154,7 @@ class MainActivity : ComponentActivity() {
           )
           AnimatedVisibility(
             visible = showLaunchSplash,
-            enter = fadeIn(animationSpec = tween(180)),
+            enter = androidx.compose.animation.EnterTransition.None,
             exit = fadeOut(animationSpec = tween(420))
           ) {
             RivaraLaunchSplash(modifier = Modifier.fillMaxSize())

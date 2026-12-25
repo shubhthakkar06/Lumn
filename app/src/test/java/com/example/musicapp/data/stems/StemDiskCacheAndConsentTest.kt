@@ -168,12 +168,44 @@ class StemDiskCacheAndConsentTest {
         }
     }
 
+    private fun resolveBundledFixture(): Triple<ByteArray, ByteArray, String> {
+        val localDir = listOf(File("dist/models"), File("../dist/models")).firstOrNull { it.isDirectory }
+        val localManifest = localDir?.let { File(it, "manifest.json") }?.takeIf { it.exists() }
+        val localOnnx = localDir?.let { File(it, "htdemucs_6s_fp16.onnx") }?.takeIf { it.exists() }
+        if (localManifest != null && localOnnx != null) {
+            return Triple(
+                localManifest.readBytes(),
+                localOnnx.readBytes(),
+                "d7b8d90bb84e809b85fb5eb2eda29313e993cc0ed3f20e4718161728d2fc8d7a"
+            )
+        }
+        // On clean CI checkouts where gitignored dist/models does not exist, synthesize a
+        // valid ONNX byte stream + matching manifest.json so asset streaming & SHA verification
+        // still run without shipping a 57 MB binary in git.
+        val syntheticModel = ByteArray(256 * 1024) { ((it * 31 + 7) and 0xff).toByte() }
+        val sha = MessageDigest.getInstance("SHA-256")
+            .digest(syntheticModel)
+            .joinToString("") { "%02x".format(it) }
+        val manifestJson = """
+            {
+              "version": 1,
+              "models": [
+                {
+                  "id": "htdemucs_6s_fp16",
+                  "stemCount": 6,
+                  "filename": "htdemucs_6s_fp16.onnx",
+                  "sha256": "$sha",
+                  "sizeBytes": ${syntheticModel.size}
+                }
+              ]
+            }
+        """.trimIndent().toByteArray(Charsets.UTF_8)
+        return Triple(manifestJson, syntheticModel, sha)
+    }
+
     @Test
     fun bundledModelStreamsAssetVerifiesManifestShaAndKeepsSeparationConsent() = runTest {
-        val modelsDir = listOf(File("dist/models"), File("../dist/models")).first { it.isDirectory }
-        val manifestFile = File(modelsDir, "manifest.json")
-        val assetFile = File(modelsDir, "htdemucs_6s_fp16.onnx")
-        assertTrue(manifestFile.exists() && assetFile.exists())
+        val (manifestBytes, assetBytes, expectedSha) = resolveBundledFixture()
 
         val am = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
         Shadows.shadowOf(am).setMemoryInfo(ActivityManager.MemoryInfo().apply { totalMem = 8L * 1024L * 1024L * 1024L })
@@ -182,8 +214,8 @@ class StemDiskCacheAndConsentTest {
         manager.isBundledBuildProvider = { true }
         manager.bundledAssetOpener = { path ->
             when (path) {
-                "models/manifest.json" -> manifestFile.inputStream()
-                "models/htdemucs_6s_fp16.onnx" -> assetFile.inputStream()
+                "models/manifest.json" -> manifestBytes.inputStream()
+                "models/htdemucs_6s_fp16.onnx" -> assetBytes.inputStream()
                 else -> error("Unexpected asset path: $path")
             }
         }
@@ -196,10 +228,10 @@ class StemDiskCacheAndConsentTest {
         val installRes = manager.ensureBundledModelInstalledIfApplicable()
         assertTrue("Bundled install failed: ${installRes.exceptionOrNull()?.message}", installRes.isSuccess)
         val installed = installRes.getOrThrow()
-        assertEquals(assetFile.length(), installed.length())
+        assertEquals(assetBytes.size.toLong(), installed.length())
         val readyState = manager.state.value as ModelDownloadState.Ready
         assertTrue(readyState.isBundled)
-        assertEquals("d7b8d90bb84e809b85fb5eb2eda29313e993cc0ed3f20e4718161728d2fc8d7a", readyState.actualSha256)
+        assertEquals(expectedSha, readyState.actualSha256)
 
         // ensureModelReady skips model consent prompt
         assertTrue(manager.ensureModelReady().isSuccess)
@@ -224,8 +256,7 @@ class StemDiskCacheAndConsentTest {
 
     @Test
     fun bundledModelCorruptHashFallsBackToDownloadWithSpecificError() = runTest {
-        val modelsDir = listOf(File("dist/models"), File("../dist/models")).first { it.isDirectory }
-        val manifestFile = File(modelsDir, "manifest.json")
+        val (manifestBytes, _, _) = resolveBundledFixture()
         val am = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
         Shadows.shadowOf(am).setMemoryInfo(ActivityManager.MemoryInfo().apply { totalMem = 8L * 1024L * 1024L * 1024L })
         val consent = StemConsentSettings.getInstance(context)
@@ -233,8 +264,8 @@ class StemDiskCacheAndConsentTest {
         manager.isBundledBuildProvider = { true }
         manager.bundledAssetOpener = { path ->
             when (path) {
-                "models/manifest.json" -> manifestFile.inputStream()
-                "models/htdemucs_6s_fp16.onnx" -> ByteArray(59_803_687.coerceAtMost(2048)) { 0x5A }.inputStream()
+                "models/manifest.json" -> manifestBytes.inputStream()
+                "models/htdemucs_6s_fp16.onnx" -> ByteArray(2048) { 0x5A }.inputStream()
                 else -> error("Unexpected asset path: $path")
             }
         }
