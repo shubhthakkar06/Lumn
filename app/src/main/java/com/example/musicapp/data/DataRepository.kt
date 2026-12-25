@@ -39,8 +39,6 @@ class DefaultDataRepository(private val context: Context) : DataRepository {
         }
 
         val results = providerRouter.search(query)
-        // Automatically prefetch top 2 results
-        prefetchStreamUrls(results.take(2))
         return results
     }
 
@@ -66,7 +64,7 @@ class DefaultDataRepository(private val context: Context) : DataRepository {
         resolve(videoId, songTitle, artist, durationSeconds, streamingQuality())
 
     override suspend fun getDownloadStreamUrl(videoId: String, songTitle: String?, artist: String?, durationSeconds: Long): String? {
-        if (SettingsManager.getInstance(context).offlineMode.value) return null
+        if (!com.example.musicapp.data.network.NetworkStatus.isOnline(context)) return null
         val quality = StreamQuality.fromLabel(SettingsManager.getInstance(context).downloadQuality.value)
         return when (val res = providerRouter.resolveStream(videoId, songTitle, artist, durationSeconds, quality = quality)) {
             is StreamResult.Success -> res.streamUrl
@@ -84,7 +82,7 @@ class DefaultDataRepository(private val context: Context) : DataRepository {
         // 1. Instant check: If song is downloaded locally, play from disk
         MusicDownloadManager.getInstance(context).getDownloadedFile(videoId)?.let { return "file://${it.absolutePath}" }
 
-        if (SettingsManager.getInstance(context).offlineMode.value) return null
+        if (!com.example.musicapp.data.network.NetworkStatus.isOnline(context)) return null
 
         val cacheKey = requestKey(videoId, songTitle, artist, durationSeconds) + "|" + quality.name
         val deferred = inFlightRequests.computeIfAbsent(cacheKey) { _ ->
@@ -113,7 +111,7 @@ class DefaultDataRepository(private val context: Context) : DataRepository {
         durationSeconds: Long,
         preferCompatibilityQuality: Boolean
     ): String? {
-        if (SettingsManager.getInstance(context).offlineMode.value) return null
+        if (!com.example.musicapp.data.network.NetworkStatus.isOnline(context)) return null
         providerRouter.invalidateCache(videoId, songTitle, artist)
         val q = if (preferCompatibilityQuality) StreamQuality.NORMAL else streamingQuality()
         return when (val res = providerRouter.resolveStream(videoId, songTitle, artist, durationSeconds, quality = q)) {
@@ -126,7 +124,7 @@ class DefaultDataRepository(private val context: Context) : DataRepository {
     }
 
     override suspend fun getFallbackStreamUrl(videoId: String, songTitle: String?, artist: String?, durationSeconds: Long): String? {
-        if (SettingsManager.getInstance(context).offlineMode.value) return null
+        if (!com.example.musicapp.data.network.NetworkStatus.isOnline(context)) return null
         providerRouter.invalidateCache(videoId, songTitle, artist)
         // Rotate away from the source that just failed. If the first URL came directly
         // from a search result, infer its provider from the stable catalog ID.

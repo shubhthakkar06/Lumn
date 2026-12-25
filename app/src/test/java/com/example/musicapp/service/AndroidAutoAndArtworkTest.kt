@@ -55,7 +55,12 @@ class AndroidAutoAndArtworkTest {
 
         val tree = MediaLibraryTree(context)
         val rootChildren = tree.childrenSync(MediaLibraryTree.ROOT)
-        assertEquals(listOf("Queue", "Playlists", "Downloads", "Recent"), rootChildren.map { it.mediaMetadata.title.toString() })
+        assertEquals(listOf("Queue", "Playlists", "Library", "Downloads"), rootChildren.map { it.mediaMetadata.title.toString() })
+
+        val libraryChildren = tree.childrenSync(MediaLibraryTree.LIBRARY)
+        assertTrue(libraryChildren.any { it.mediaId == MediaLibraryTree.LIKED })
+        assertTrue(libraryChildren.any { it.mediaId == MediaLibraryTree.RECENT })
+        assertTrue(libraryChildren.any { it.mediaId == MediaLibraryTree.DOWNLOADED })
 
         val plChildren = tree.childrenSync("${MediaLibraryTree.PLAYLIST_PREFIX}${pl.id}")
         assertEquals("Shuffle Play", plChildren.first().mediaMetadata.title.toString())
@@ -103,5 +108,22 @@ class AndroidAutoAndArtworkTest {
         val tree = MediaLibraryTree(context) { emptyList<SongInfo>() to 0 }
         val recentChildren = tree.childrenSync(MediaLibraryTree.RECENT)
         assertTrue(recentChildren.none { it.mediaId == MediaLibraryTree.SHOWS })
+    }
+
+    @Test
+    fun offlineSearchExcludesUndownloadedPlaylistSongs() = kotlinx.coroutines.runBlocking {
+        com.example.musicapp.data.network.NetworkStatus.overrideForTest = false
+        try {
+            val pm = PlaylistManager.getInstance(context)
+            pm.createPlaylist(
+                "Offline Mix",
+                songs = listOf(SongInfo("not_dl_1", "Counting Stars", "OneRepublic", ""))
+            )
+            val tree = MediaLibraryTree(context)
+            val hits = tree.searchSongsList("Counting Stars")
+            assertTrue("Expected un-downloaded track hidden in offline car search", hits.none { it.videoId == "not_dl_1" })
+        } finally {
+            com.example.musicapp.data.network.NetworkStatus.overrideForTest = null
+        }
     }
 }

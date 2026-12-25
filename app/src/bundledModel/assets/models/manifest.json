@@ -1,0 +1,20 @@
+{
+  "tag": "models-v1",
+  "prerelease": true,
+  "models": [
+    {
+      "id": "htdemucs_6s_fp16",
+      "file": "htdemucs_6s_fp16.onnx",
+      "bytes": 59803687,
+      "sha256": "d7b8d90bb84e809b85fb5eb2eda29313e993cc0ed3f20e4718161728d2fc8d7a",
+      "url": "https://github.com/shubhthakkar06/Lumn/releases/download/models-v1/htdemucs_6s_fp16.onnx"
+    },
+    {
+      "id": "htdemucs_4s_fp16",
+      "file": "htdemucs_fp16.onnx",
+      "bytes": 90370181,
+      "sha256": "3368644f09de6813528668d16967a3c0c136533ca76b94133f5c77cf563d4768",
+      "url": "https://github.com/shubhthakkar06/Lumn/releases/download/models-v1/htdemucs_fp16.onnx"
+    }
+  ]
+}

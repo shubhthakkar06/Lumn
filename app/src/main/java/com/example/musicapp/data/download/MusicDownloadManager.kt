@@ -81,6 +81,7 @@ class MusicDownloadManager private constructor(private val context: Context) {
     val downloadStates: StateFlow<Map<String, DownloadStatus>> = _downloadStates.asStateFlow()
 
     private val inProgressVideos = ConcurrentHashMap.newKeySet<String>()
+    private val transferSemaphore = kotlinx.coroutines.sync.Semaphore(3)
 
     init {
         loadCatalog()
@@ -181,8 +182,14 @@ class MusicDownloadManager private constructor(private val context: Context) {
         val tempFile = File(downloadsDir, "${safeName(song.videoId)}.tmp")
         try {
             val repository = com.example.musicapp.data.DefaultDataRepository(context)
-            val result = copyFromPlayerCache(song.videoId, tempFile)
-                ?: download(song, tempFile, repository)
+            val result = copyFromPlayerCache(song.videoId, tempFile) ?: run {
+                transferSemaphore.acquire()
+                try {
+                    download(song, tempFile, repository)
+                } finally {
+                    transferSemaphore.release()
+                }
+            }
             if (result == null) {
                 updateState(song.videoId, DownloadStatus.Downloading(0.02f))
                 return Outcome.FAILED
@@ -496,7 +503,7 @@ class MusicDownloadManager private constructor(private val context: Context) {
 
         /** Anything smaller than this is an error response or a truncated file, not a song. */
         private const val MIN_AUDIO_BYTES = 64 * 1024L
-        private const val RANGE_CHUNK_BYTES = 512 * 1024L
+        private const val RANGE_CHUNK_BYTES = 2 * 1024 * 1024L
         private const val MOBILE_UA =
             "Mozilla/5.0 (Linux; Android 14; SM-S928B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
         private const val DESKTOP_UA =
@@ -532,6 +539,14 @@ class MusicDownloadManager private constructor(private val context: Context) {
             return instance ?: synchronized(this) {
                 instance ?: MusicDownloadManager(context.applicationContext).also { instance = it }
             }
+        }
+
+        fun resetForTesting(context: Context) {
+            synchronized(this) {
+                instance = null
+            }
+            java.io.File(context.filesDir, "downloaded_tracks.json").delete()
+            java.io.File(context.filesDir, "downloaded_tracks.backup.json").delete()
         }
     }
 }

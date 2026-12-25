@@ -31,9 +31,16 @@ data class SpatialStageSnapshot(
     val active: Boolean = false,
     /** Dynamic musical intensity 0..1 (quiet verse vs peak chorus/drop). */
     val peakIntensity: Float = 0f,
-    /** Current dynamic director state label (e.g. "Intimate", "Building", "Peak Drop"). */
+    /** Current dynamic director state label (e.g. "Intimate", "CHORUS 2", "Peak Drop"). */
     val stageMood: String = "Balanced",
-    val stems: List<StemSpatialState> = DEFAULT_STEMS
+    val stems: List<StemSpatialState> = DEFAULT_STEMS,
+    val usingCachedStems: Boolean = false,
+    val movingStemCount: Int = 0,
+    val movingBudgetMax: Int = 2,
+    val crossfadeProgress: Float = 0f,
+    val confidence: Float = 0f,
+    val lowConfidenceReason: String? = null,
+    val latencyReport: String = ""
 ) {
     companion object {
         val DEFAULT_STEMS = listOf(

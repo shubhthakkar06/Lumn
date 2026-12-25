@@ -180,7 +180,7 @@ fun ArtistScreen(
                         Box(Modifier.padding(start = 16.dp, top = 16.dp)) {
                             Shelf("Discography", page.albums, key = { it.id }) { album ->
                                 MediaCard(album.title, album.year, album.imageUrl, onClick = {
-                                    album.id.toLongOrNull()?.let { navigate(Screen.Album(it, album.title, page.name, album.imageUrl)) }
+                                    navigate(Screen.Album(album.id.toLongOrNull() ?: 0L, album.title, page.name, album.imageUrl, album.id))
                                 })
                             }
                         }
@@ -227,7 +227,11 @@ fun ArtistScreen(
             onPlayNext = { viewModel.playNext(song); optionsFor = null },
             onAddToQueue = { viewModel.addToQueue(song); optionsFor = null },
             onAddToPlaylist = { addToPlaylistFor = song; optionsFor = null },
-            onViewArtist = { name -> optionsFor = null; navigate(Screen.Artist(name.split(",").first().trim())) }
+            onViewArtist = { name -> optionsFor = null; navigate(Screen.Artist(name.split(",").first().trim())) },
+            onViewAlbum = { albumTitle, artist, coverUrl ->
+                optionsFor = null
+                navigate(Screen.Album(0L, albumTitle, artist, coverUrl))
+            }
         )
     }
     addToPlaylistFor?.let { song ->

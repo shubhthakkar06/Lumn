@@ -70,7 +70,7 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
         const val KEY_NOTIFY = "notify"
         private const val CHANNEL_ID = "downloads"
         private const val NOTIFICATION_ID = 4107
-        private const val MAX_ATTEMPTS = 2
+        private const val MAX_ATTEMPTS = 3
         private val json = Json { ignoreUnknownKeys = true }
 
         fun encode(song: SongInfo): String = json.encodeToString(song.copy(audioStreamUrl = song.audioStreamUrl?.takeIf { song.isEpisode }))

@@ -380,6 +380,12 @@ class PlaylistManager private constructor(private val context: Context) {
 
     fun addSongToPlaylist(playlistId: String, song: SongInfo) {
         if (com.example.musicapp.data.auth.UserManager.getInstance(context).currentUser.value.isGuest) return
+        val existing = _playlists.value.find { it.id == playlistId } ?: return
+        if (existing.songs.any { it.videoId == song.videoId }) return
+        val downloads = com.example.musicapp.data.download.MusicDownloadManager.getInstance(context)
+        val shouldAutoDownload = existing.songs.isNotEmpty() &&
+            existing.songs.all { downloads.isDownloaded(it.videoId) } &&
+            !downloads.isDownloaded(song.videoId)
         _playlists.update { all ->
             all.map { pl ->
                 if (pl.id == playlistId && pl.songs.none { it.videoId == song.videoId }) {
@@ -388,6 +394,9 @@ class PlaylistManager private constructor(private val context: Context) {
             }
         }
         savePlaylists()
+        if (shouldAutoDownload) {
+            downloads.downloadSong(song, notify = true)
+        }
     }
 
     fun removeSongFromPlaylist(playlistId: String, videoId: String) {

@@ -48,7 +48,8 @@ fun PlayerOptionsSheet(
     onAddToQueue: (() -> Unit)? = null,
     onAddToPlaylist: () -> Unit = {},
     onRemoveFromPlaylist: (() -> Unit)? = null,
-    onViewArtist: (String) -> Unit = {}
+    onViewArtist: (String) -> Unit = {},
+    onViewAlbum: ((albumTitle: String, artist: String, coverUrl: String) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val playlistManager = remember { PlaylistManager.getInstance(context) }
@@ -244,15 +245,22 @@ fun PlayerOptionsSheet(
             }
 
             // 6. View album
-            OptionItem(
-                icon = Icons.Default.Album,
-                title = "View album",
-                onClick = {
-                    val albumDisplay = if (song.albumName.isNotBlank()) song.albumName else "${song.title} Single"
-                    Toast.makeText(context, "Album: $albumDisplay", Toast.LENGTH_SHORT).show()
-                    onDismiss()
-                }
-            )
+            if (song.albumName.isNotBlank() || onViewAlbum == null) {
+                OptionItem(
+                    icon = Icons.Default.Album,
+                    title = "View album",
+                    onClick = {
+                        val albumDisplay = if (song.albumName.isNotBlank()) song.albumName else "${song.title} Single"
+                        if (onViewAlbum != null && song.albumName.isNotBlank()) {
+                            onDismiss()
+                            onViewAlbum(song.albumName, song.artist, song.albumArtUrl)
+                        } else {
+                            Toast.makeText(context, "Album: $albumDisplay", Toast.LENGTH_SHORT).show()
+                            onDismiss()
+                        }
+                    }
+                )
+            }
 
             // 7. Share
             OptionItem(

@@ -34,14 +34,17 @@ sealed interface Screen {
         val listeners: String = ""
     ) : Screen
 
-    /** An album from the catalog (Deezer album id), played through Rivara's providers. */
+    /** An album or movie soundtrack from Saavn (numeric ID) or YouTube Music (`MPRE...` browseId). */
     @Serializable
     data class Album(
-        val albumId: Long,
+        val albumId: Long = 0L,
         val title: String,
         val artist: String,
-        val coverUrl: String
-    ) : Screen
+        val coverUrl: String,
+        val browseId: String = ""
+    ) : Screen {
+        val effectiveId: String get() = browseId.ifBlank { if (albumId > 0L) albumId.toString() else "" }
+    }
 
     /** A generated mix (Daily Mix, radio, genre or mood mix) identified by [mixId]. */
     @Serializable
@@ -69,6 +72,9 @@ sealed interface Screen {
 
     @Serializable
     data object SoundCapsule : Screen
+
+    @Serializable
+    data object StageDirectorDebug : Screen
 }
 
 /**

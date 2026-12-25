@@ -42,3 +42,6 @@
 -keep class * extends androidx.work.ListenableWorker {
     <init>(android.content.Context, androidx.work.WorkerParameters);
 }
+
+# ONNX Runtime JNI bindings for Stage 1 neural stem separation.
+-keep class ai.onnxruntime.** { *; }

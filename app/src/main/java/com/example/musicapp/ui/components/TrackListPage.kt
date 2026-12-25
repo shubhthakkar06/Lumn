@@ -160,7 +160,11 @@ fun TrackListPage(
             onPlayNext = { viewModel.playNext(song); optionsFor = null },
             onAddToQueue = { viewModel.addToQueue(song); optionsFor = null },
             onAddToPlaylist = { addToPlaylistFor = song; optionsFor = null },
-            onViewArtist = { name -> optionsFor = null; onNavigate(Screen.Artist(name.split(",").first().trim())) }
+            onViewArtist = { name -> optionsFor = null; onNavigate(Screen.Artist(name.split(",").first().trim())) },
+            onViewAlbum = { albumTitle, artist, cover ->
+                optionsFor = null
+                onNavigate(Screen.Album(0L, albumTitle, artist, cover))
+            }
         )
     }
     addToPlaylistFor?.let { song ->

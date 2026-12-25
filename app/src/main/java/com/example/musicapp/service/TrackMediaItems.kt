@@ -32,7 +32,10 @@ object TrackMediaItems {
     fun toMediaItem(song: SongInfo): MediaItem = toMediaItem(song, null)
 
     fun toMediaItem(song: SongInfo, metadataExtras: Bundle?): MediaItem {
-        val stored = if (song.isEpisode) song else song.copy(audioStreamUrl = null)
+        val keepUrl = song.isEpisode ||
+            song.audioStreamUrl?.startsWith("file://") == true ||
+            song.audioStreamUrl?.startsWith("content://") == true
+        val stored = if (keepUrl) song else song.copy(audioStreamUrl = null)
         if (song.videoId.isNotBlank()) {
             songCache[song.videoId] = stored
         }

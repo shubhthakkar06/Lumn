@@ -25,17 +25,17 @@ import java.util.concurrent.TimeUnit
 object YouTubeMusic {
     private const val SEARCH_URL = "https://music.youtube.com/youtubei/v1/search?prettyPrint=false"
     private const val NEXT_URL = "https://music.youtube.com/youtubei/v1/next?prettyPrint=false"
+    private const val BROWSE_URL = "https://music.youtube.com/youtubei/v1/browse?prettyPrint=false"
     private const val CLIENT_VERSION = "1.20241127.01.00"
     /** Search filter "Songs". */
     private const val SONGS_PARAMS = "EgWKAQIIAWoKEAkQBRAKEAMQBA%3D%3D"
+    /** Search filter "Artists". */
+    private const val ARTISTS_PARAMS = "EgWKAQIgAWoKEAkQBRAKEAMQBA%3D%3D"
+    /** Search filter "Albums" (studio + soundtrack/movie albums). */
+    private const val ALBUMS_PARAMS = "EgWKAQIYAWoKEAkQBRAKEAMQBA%3D%3D"
 
     private val json = Json { ignoreUnknownKeys = true }
-    private val http = com.example.musicapp.data.network.OkHttpDownloader.SHARED_CLIENT
-        .newBuilder()
-        .connectTimeout(5, TimeUnit.SECONDS)
-        .readTimeout(6, TimeUnit.SECONDS)
-        .callTimeout(8, TimeUnit.SECONDS)
-        .build()
+    private val http = com.example.musicapp.data.network.OkHttpDownloader.FAST_SEARCH_CLIENT
 
     private fun defaultCountry(): String {
         val code = java.util.Locale.getDefault().country
@@ -69,14 +69,136 @@ object YouTubeMusic {
 
     suspend fun searchVideos(query: String, limit: Int = 10): List<SongInfo> = search(query, VIDEOS_PARAMS, limit)
 
+    /** Searches YouTube Music artists (works globally for Western/Pakistani/Indie artists missing on Saavn). */
+    suspend fun searchArtists(query: String, limit: Int = 10): List<ArtistRef> = withContext(Dispatchers.IO) {
+        val clean = query.trim()
+        if (clean.isBlank()) return@withContext emptyList()
+        val rows = fetchRows(clean, ARTISTS_PARAMS, defaultCountry())
+        rows.mapNotNull(::parseArtist).distinctBy { it.name.lowercase() }.take(limit)
+    }
+
+    /** Searches YouTube Music albums including movie soundtracks (works globally). */
+    suspend fun searchAlbums(query: String, limit: Int = 12): List<AlbumRef> = withContext(Dispatchers.IO) {
+        val clean = query.trim()
+        if (clean.isBlank()) return@withContext emptyList()
+        val rows = fetchRows(clean, ALBUMS_PARAMS, defaultCountry())
+        rows.mapNotNull(::parseAlbum).distinctBy { it.id }.take(limit)
+    }
+
+    /** Fetches tracks for a YouTube Music album browseId (`MPREb_...`). */
+    suspend fun album(browseId: String): AlbumDetail? = withContext(Dispatchers.IO) {
+        if (browseId.isBlank()) return@withContext null
+        val body = buildJsonObject {
+            putJsonObject("context") {
+                putJsonObject("client") {
+                    put("clientName", "WEB_REMIX")
+                    put("clientVersion", CLIENT_VERSION)
+                    put("hl", "en")
+                    put("gl", defaultCountry())
+                }
+            }
+            put("browseId", browseId)
+        }.toString()
+        val request = Request.Builder()
+            .url(BROWSE_URL)
+            .header("User-Agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124 Safari/537.36")
+            .header("Origin", "https://music.youtube.com")
+            .header("Referer", "https://music.youtube.com/")
+            .post(body.toRequestBody("application/json".toMediaType()))
+            .build()
+        val text = runCatching {
+            http.newCall(request).execute().use { if (it.isSuccessful) it.body?.string() else null }
+        }.getOrNull() ?: return@withContext null
+        val root = runCatching { json.parseToJsonElement(text) }.getOrNull() ?: return@withContext null
+
+        val headerRows = mutableListOf<JsonObject>()
+        collect(root, "musicResponsiveHeaderRenderer", headerRows)
+        collect(root, "musicDetailHeaderRenderer", headerRows)
+        val hdr = headerRows.firstOrNull()
+        val albumTitle = runsText(hdr?.obj("title"))
+        val headerSub = runsText(hdr?.obj("subtitle")).split("•").map { it.trim() }
+        val albumYear = headerSub.firstOrNull { it.length == 4 && it.all(Char::isDigit) }.orEmpty()
+        val albumArtist = runsText(hdr?.obj("straplineTextOne"))
+            .ifBlank { headerSub.firstOrNull { !it.equals("Album", true) && !it.equals("EP", true) && !it.equals("Single", true) && !(it.length == 4 && it.all(Char::isDigit)) }.orEmpty() }
+        val hdrThumb = ((hdr?.obj("thumbnail")?.obj("musicThumbnailRenderer")?.obj("thumbnail")?.get("thumbnails")
+            ?: hdr?.obj("thumbnail")?.obj("croppedSquareThumbnailRenderer")?.obj("thumbnail")?.get("thumbnails")) as? JsonArray)
+            ?.lastOrNull()?.let { (it as? JsonObject)?.str("url") }.orEmpty()
+        val art = normalizeArt(hdrThumb, "")
+
+        val rows = mutableListOf<JsonObject>()
+        collect(root, "musicResponsiveListItemRenderer", rows)
+        val songs = rows.mapIndexedNotNull { _, row ->
+            parseAlbumTrack(row, albumTitle, albumArtist, art)
+        }.distinctBy { it.videoId }
+        if (songs.isEmpty()) return@withContext null
+        AlbumDetail(
+            ref = AlbumRef(browseId, albumTitle.ifBlank { songs.first().albumName }, albumArtist, art, albumYear, albumYear),
+            artist = albumArtist,
+            songs = songs
+        )
+    }
+
+    private fun normalizeArt(thumb: String, videoId: String): String = when {
+        thumb.contains("googleusercontent.com") -> thumb.replace(Regex("=w\\d+-h\\d+.*$"), "=w544-h544-l90-rj")
+        thumb.isNotBlank() -> thumb
+        videoId.isNotBlank() -> "https://i.ytimg.com/vi/$videoId/hqdefault.jpg"
+        else -> ""
+    }
+
+    private fun runsText(obj: JsonObject?): String =
+        (obj?.get("runs") as? JsonArray)?.joinToString("") { (it as? JsonObject)?.str("text").orEmpty() }?.trim().orEmpty()
+
+    private fun parseArtist(row: JsonObject): ArtistRef? {
+        val columns = (row["flexColumns"] as? JsonArray)?.mapNotNull { col ->
+            ((col as? JsonObject)?.get("musicResponsiveListItemFlexColumnRenderer") as? JsonObject)?.obj("text")?.get("runs") as? JsonArray
+        } ?: return null
+        val name = columns.firstOrNull()?.joinToString("") { (it as? JsonObject)?.str("text").orEmpty() }?.trim()
+            ?.takeIf { it.isNotBlank() } ?: return null
+        val browseId = row.obj("navigationEndpoint")?.obj("browseEndpoint")?.str("browseId")
+            ?: columns.firstOrNull()?.firstNotNullOfOrNull { (it as? JsonObject)?.obj("navigationEndpoint")?.obj("browseEndpoint")?.str("browseId") }
+            ?: return null
+        val thumb = (row.obj("thumbnail")?.obj("musicThumbnailRenderer")?.obj("thumbnail")?.get("thumbnails") as? JsonArray)
+            ?.lastOrNull()?.let { (it as? JsonObject)?.str("url") }.orEmpty()
+        return ArtistRef(browseId, name, normalizeArt(thumb, ""))
+    }
+
+    private fun parseAlbum(row: JsonObject): AlbumRef? {
+        val columns = (row["flexColumns"] as? JsonArray)?.mapNotNull { col ->
+            ((col as? JsonObject)?.get("musicResponsiveListItemFlexColumnRenderer") as? JsonObject)?.obj("text")?.get("runs") as? JsonArray
+        } ?: return null
+        val title = columns.firstOrNull()?.joinToString("") { (it as? JsonObject)?.str("text").orEmpty() }?.trim()
+            ?.takeIf { it.isNotBlank() } ?: return null
+        val browseId = row.obj("navigationEndpoint")?.obj("browseEndpoint")?.str("browseId")
+            ?: columns.firstOrNull()?.firstNotNullOfOrNull { (it as? JsonObject)?.obj("navigationEndpoint")?.obj("browseEndpoint")?.str("browseId") }
+            ?: return null
+        val detail = columns.getOrNull(1)?.joinToString("") { (it as? JsonObject)?.str("text").orEmpty() }.orEmpty()
+        val parts = detail.split("•").map { it.trim() }.filter { it.isNotBlank() }
+        val year = parts.firstOrNull { it.length == 4 && it.all(Char::isDigit) }.orEmpty()
+        val subtitle = parts.filterNot { it.equals("Album", true) || it.equals("EP", true) || it.equals("Single", true) || it == year }
+            .joinToString(", ")
+        val thumb = (row.obj("thumbnail")?.obj("musicThumbnailRenderer")?.obj("thumbnail")?.get("thumbnails") as? JsonArray)
+            ?.lastOrNull()?.let { (it as? JsonObject)?.str("url") }.orEmpty()
+        return AlbumRef(browseId, title, subtitle, normalizeArt(thumb, ""), year, year)
+    }
+
+    private fun parseAlbumTrack(row: JsonObject, albumTitle: String, fallbackArtist: String, fallbackArt: String): SongInfo? {
+        val base = parseSong(row) ?: return null
+        return base.copy(
+            artist = base.artist.ifBlank { fallbackArtist },
+            albumName = base.albumName.ifBlank { albumTitle },
+            albumArtUrl = base.albumArtUrl.ifBlank { fallbackArt }
+        )
+    }
+
     private suspend fun search(query: String, params: String, limit: Int): List<SongInfo> {
         val glPrimary = defaultCountry()
+        val start = System.currentTimeMillis()
         val first = searchOnce(query, params, limit, glPrimary)
-        if (first.isNotEmpty() || glPrimary == "US") return first
+        if (first.isNotEmpty() || glPrimary == "US" || System.currentTimeMillis() - start > 750L) return first
         return searchOnce(query, params, limit, "US")
     }
 
-    private suspend fun searchOnce(query: String, params: String, limit: Int, gl: String): List<SongInfo> = withContext(Dispatchers.IO) {
+    private suspend fun fetchRows(query: String, params: String, gl: String): List<JsonObject> = withContext(Dispatchers.IO) {
         if (query.isBlank()) return@withContext emptyList()
         val body = buildJsonObject {
             putJsonObject("context") {
@@ -97,13 +219,17 @@ object YouTubeMusic {
             .header("Referer", "https://music.youtube.com/")
             .post(body.toRequestBody("application/json".toMediaType()))
             .build()
-        val text = http.newCall(request).execute().use { if (it.isSuccessful) it.body?.string() else null }
-            ?: return@withContext emptyList()
+        val text = runCatching {
+            http.newCall(request).execute().use { if (it.isSuccessful) it.body?.string() else null }
+        }.getOrNull() ?: return@withContext emptyList()
         val root = runCatching { json.parseToJsonElement(text) }.getOrNull() ?: return@withContext emptyList()
         val rows = mutableListOf<JsonObject>()
         collect(root, "musicResponsiveListItemRenderer", rows)
-        rows.mapNotNull(::parseSong).distinctBy { it.videoId }.take(limit)
+        rows
     }
+
+    private suspend fun searchOnce(query: String, params: String, limit: Int, gl: String): List<SongInfo> =
+        fetchRows(query, params, gl).mapNotNull(::parseSong).distinctBy { it.videoId }.take(limit)
 
     /**
      * Fetches YouTube Music's own "Start Radio / Up Next" automix (`RDAMVM<videoId>`) for

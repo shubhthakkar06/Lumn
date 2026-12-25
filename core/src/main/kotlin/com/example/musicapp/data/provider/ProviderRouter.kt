@@ -122,12 +122,14 @@ class ProviderRouter(
             artist.contains(q) -> 58
             else -> 0
         }
-        val queryTokens = q.split(Regex("\\s+")).filter { it.length > 1 }
+        val fillerTokens = setOf("by", "ft", "feat", "with", "the", "a", "an")
+        val queryTokens = q.split(Regex("\\s+")).filter { it.length > 1 && it !in fillerTokens }
         val titleTokens = title.split(Regex("\\s+")).filter { it.length > 1 }
         val artistTokens = artist.split(Regex("\\s+")).filter { it.length > 1 }
+        val artistJoined = artist.replace(" ", "")
         if (queryTokens.isNotEmpty()) {
             val matched = queryTokens.count { token ->
-                (titleTokens + artistTokens).any { candidate ->
+                artistJoined.contains(token) || (titleTokens + artistTokens).any { candidate ->
                     candidate == token || candidate.startsWith(token) || token.startsWith(candidate) || editSimilarity(token, candidate) >= 0.78
                 }
             }
@@ -140,7 +142,11 @@ class ProviderRouter(
 
             // Prefer the artist the user named: query words not in the title should be the artist.
             val leftover = queryTokens.filter { token -> titleTokens.none { it == token || it.startsWith(token) } }
-            if (leftover.isNotEmpty() && leftover.all { token -> artistTokens.any { it == token || it.startsWith(token) } }) score += 25
+            val leftoverJoined = leftover.joinToString("")
+            if (leftover.isNotEmpty() && (
+                (leftoverJoined.length >= 4 && artistJoined.contains(leftoverJoined)) ||
+                leftover.all { token -> artistJoined.contains(token) || artistTokens.any { it == token || it.startsWith(token) } }
+            )) score += 25
         }
         // Covers, karaoke, remixes and other versions only rank high when asked for.
         val versionWords = listOf(
@@ -189,19 +195,19 @@ class ProviderRouter(
                 }.awaitAll()
             }
 
-        // Tier 1: Fast parallel query on primary music catalogs (Saavn + YouTube Music).
-        val resultsByProvider = queryProviders(primary, trimmed, ytTimeoutMs = 5_000L, otherTimeoutMs = 3_200L).toMutableList()
+        // Tier 1: Fast single-round parallel query on primary catalogs (Saavn + YouTube Music),
+        // keeping end-to-end search budget under ~2.0s so search feels instant.
+        val resultsByProvider = queryProviders(primary, trimmed, ytTimeoutMs = 1_850L, otherTimeoutMs = 1_500L).toMutableList()
 
-        // Tier 2a: Spelling-normalized variant only when exact query yielded sparse hits.
+        // Tier 2: Only run normalized-vowel or secondary catalogs if primary yielded < 3 hits, within tight 600ms cap.
         val primaryCount = resultsByProvider.sumOf { it.second.size }
-        val normalizedVowels = trimmed.replace(Regex("([aeiou])\\1+", RegexOption.IGNORE_CASE), "$1")
-        if (primaryCount < 4 && !normalizedVowels.equals(trimmed, ignoreCase = true)) {
-            resultsByProvider += queryProviders(primary, normalizedVowels, ytTimeoutMs = 2_200L, otherTimeoutMs = 1_800L)
-        }
-
-        // Tier 2b: Niche/Indie catalogs (Audius/Jamendo) only when primary catalogs returned < 8 songs.
-        if (resultsByProvider.sumOf { it.second.size } < 8 && secondary.isNotEmpty()) {
-            resultsByProvider += queryProviders(secondary, trimmed, ytTimeoutMs = 1_600L, otherTimeoutMs = 1_600L)
+        if (primaryCount < 3) {
+            val normalizedVowels = trimmed.replace(Regex("([aeiou])\\1+", RegexOption.IGNORE_CASE), "$1")
+            if (!normalizedVowels.equals(trimmed, ignoreCase = true)) {
+                resultsByProvider += queryProviders(primary, normalizedVowels, ytTimeoutMs = 700L, otherTimeoutMs = 700L)
+            } else if (secondary.isNotEmpty()) {
+                resultsByProvider += queryProviders(secondary, trimmed, ytTimeoutMs = 700L, otherTimeoutMs = 700L)
+            }
         }
 
         // Each provider's own ordering is a strong signal; top results get a modest position boost.
@@ -267,7 +273,7 @@ class ProviderRouter(
 
         for (provider in providers) {
             try {
-                val timeoutMs = if (provider.name == "YouTube") 18_000L else 5_500L
+                val timeoutMs = if (provider.name == "YouTube") 8_000L else 2_800L
                 val result = withTimeoutOrNull(timeoutMs) {
                     provider.resolveStream(trackRef, title, artist, durationSeconds, quality)
                 }

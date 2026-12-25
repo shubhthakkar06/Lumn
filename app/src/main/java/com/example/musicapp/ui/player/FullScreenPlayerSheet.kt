@@ -44,10 +44,13 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.outlined.ThumbDown
+import androidx.compose.material.icons.outlined.ThumbUp
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
@@ -78,7 +81,8 @@ fun FullScreenPlayerSheet(
     song: SongInfo,
     viewModel: MainScreenViewModel,
     onClose: () -> Unit,
-    onNavigateToArtist: ((String) -> Unit)? = null
+    onNavigateToArtist: ((String) -> Unit)? = null,
+    onNavigateToAlbum: ((albumTitle: String, artist: String, coverUrl: String) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val settingsManager = remember { SettingsManager.getInstance(context) }
@@ -111,6 +115,11 @@ fun FullScreenPlayerSheet(
     var isLyricsExpanded by remember { mutableStateOf(false) }
     val soundOutput by viewModel.soundOutput.collectAsStateWithLifecycle()
     val soundSettings by viewModel.soundSettings.collectAsStateWithLifecycle()
+    val spatialStage by viewModel.spatialStage.collectAsStateWithLifecycle()
+    val stemStatuses by viewModel.stemJobStatuses.collectAsStateWithLifecycle()
+    val modelDownloadState by viewModel.modelDownloadState.collectAsStateWithLifecycle()
+    val bundledError by viewModel.bundledModelError.collectAsStateWithLifecycle()
+    var lastThumbRating by remember(song.videoId) { mutableStateOf<String?>(null) }
 
     // Dynamic gradient extracted from artwork
     val gradientColors = rememberDynamicGradient(song.albumArtUrl)
@@ -266,14 +275,39 @@ fun FullScreenPlayerSheet(
             .fillMaxSize()
             .offset { androidx.compose.ui.unit.IntOffset(0, animatedOffsetY.toInt()) }
             .nestedScroll(nestedScrollConnection)
-            .background(
-                Brush.verticalGradient(
-                    colors = gradientColors,
-                    startY = 0f,
-                    endY = 1600f
-                )
-            )
+            .background(Color(0xFF090D14))
     ) {
+        // Rich blurred full-bleed thumbnail backdrop + palette scrim (instead of flat solid dark fill)
+        if (song.albumArtUrl.isNotBlank()) {
+            TrackArtwork(
+                model = song.albumArtUrl,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        alpha = 0.42f
+                        scaleX = 1.18f
+                        scaleY = 1.18f
+                    }
+                    .blur(64.dp)
+            )
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.verticalGradient(
+                        colors = listOf(
+                            gradientColors.first().copy(alpha = 0.72f),
+                            gradientColors.last().copy(alpha = 0.84f),
+                            Color(0xEE080B10)
+                        ),
+                        startY = 0f,
+                        endY = 1700f
+                    )
+                )
+        )
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -628,6 +662,109 @@ fun FullScreenPlayerSheet(
                         tint = if (isRepeat) Color(0xFF00F59B) else Color(0xFFA0A0A0),
                         modifier = Modifier.size(28.dp)
                     )
+                }
+            }
+
+            if (soundSettings.experimentalStageBetaEnabled && soundSettings.mode != com.example.musicapp.audio.SoundMode.STUDIO) {
+                Spacer(modifier = Modifier.height(10.dp))
+                val isBypassed = soundSettings.spatialMode == com.example.musicapp.audio.director.SpatialMode.OFF
+                val job = stemStatuses[song.videoId]
+                val hasLocal = downloadStatus is DownloadStatus.Downloaded ||
+                    song.audioStreamUrl?.startsWith("file://") == true ||
+                    song.audioStreamUrl?.startsWith("content://") == true
+                val modState = modelDownloadState
+                val (statusLabel, statusTint) = when {
+                    modState is com.example.musicapp.data.stems.ModelDownloadState.Failed ->
+                        "3D unavailable: ${modState.message}" to Color(0xFFFF6B81)
+                    !bundledError.isNullOrBlank() && modState is com.example.musicapp.data.stems.ModelDownloadState.NeedsConsent ->
+                        "3D unavailable: $bundledError" to Color(0xFFFF6B81)
+                    modState is com.example.musicapp.data.stems.ModelDownloadState.NeedsConsent ->
+                        "3D unavailable: consent needed in Settings" to Color(0xFFF59E0B)
+                    spatialStage.usingCachedStems || job is com.example.musicapp.data.stems.SeparationJobStatus.Ready ->
+                        "3D ready" to if (isBypassed) Color(0xFFF59E0B) else Color(0xFF00F59B)
+                    job is com.example.musicapp.data.stems.SeparationJobStatus.Unsupported ->
+                        "3D unavailable: ${job.reason}" to Color(0xFF94A3B8)
+                    job is com.example.musicapp.data.stems.SeparationJobStatus.Failed ->
+                        "3D unavailable: ${job.reason}" to Color(0xFFF59E0B)
+                    job is com.example.musicapp.data.stems.SeparationJobStatus.Queued ||
+                        job is com.example.musicapp.data.stems.SeparationJobStatus.DownloadingModel ||
+                        job is com.example.musicapp.data.stems.SeparationJobStatus.Separating ||
+                        modState is com.example.musicapp.data.stems.ModelDownloadState.Downloading ||
+                        modState is com.example.musicapp.data.stems.ModelDownloadState.Verifying ->
+                        "3D preparing..." to Color(0xFF38BDF8)
+                    !hasLocal ->
+                        "3D unavailable: download song for 3D" to Color(0xFF94A3B8)
+                    else ->
+                        "3D preparing..." to Color(0xFF38BDF8)
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(Color(0x22FFFFFF))
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = statusLabel,
+                        color = statusTint,
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(if (isBypassed) Color(0x33F59E0B) else Color(0x2600F59B))
+                            .border(
+                                1.dp,
+                                if (isBypassed) Color(0x99F59E0B) else Color(0x6600F59B),
+                                RoundedCornerShape(10.dp)
+                            )
+                            .clickable { viewModel.toggleSpatialBypass() }
+                            .padding(horizontal = 10.dp, vertical = 5.dp)
+                    ) {
+                        Text(
+                            text = if (isBypassed) "Bypassed" else "Bypass",
+                            color = if (isBypassed) Color(0xFFFBBF24) else Color.White,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    IconButton(
+                        onClick = {
+                            viewModel.logStageFeedback(song, isThumbsUp = true)
+                            lastThumbRating = "great"
+                            Toast.makeText(context, "Logged 3D feedback 👍", Toast.LENGTH_SHORT).show()
+                        },
+                        modifier = Modifier.size(32.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (lastThumbRating == "great") Icons.Filled.ThumbUp else Icons.Outlined.ThumbUp,
+                            contentDescription = "Thumbs up 3D stage",
+                            tint = if (lastThumbRating == "great") Color(0xFF00F59B) else Color.White,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                    IconButton(
+                        onClick = {
+                            viewModel.logStageFeedback(song, isThumbsUp = false)
+                            lastThumbRating = "hurt"
+                            Toast.makeText(context, "Logged 3D feedback 👎", Toast.LENGTH_SHORT).show()
+                        },
+                        modifier = Modifier.size(32.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (lastThumbRating == "hurt") Icons.Filled.ThumbDown else Icons.Outlined.ThumbDown,
+                            contentDescription = "Thumbs down 3D stage",
+                            tint = if (lastThumbRating == "hurt") Color(0xFFFF6B81) else Color.White,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
                 }
             }
 
@@ -1185,6 +1322,13 @@ fun FullScreenPlayerSheet(
                     showOptionsDialog = false
                     onClose()
                     onNavigateToArtist?.invoke(artistName)
+                },
+                onViewAlbum = onNavigateToAlbum?.let { openAlbum ->
+                    { albumTitle, artistName, coverUrl ->
+                        showOptionsDialog = false
+                        onClose()
+                        openAlbum(albumTitle, artistName, coverUrl)
+                    }
                 }
             )
         }

@@ -20,7 +20,7 @@ import javax.crypto.spec.SecretKeySpec
  * Direct 320kbps Akamai CDN stream extraction.
  */
 class SaavnProvider(
-    private val httpClient: OkHttpClient = OkHttpClient()
+    private val httpClient: OkHttpClient = com.example.musicapp.data.network.OkHttpDownloader.FAST_SEARCH_CLIENT
 ) : MusicProvider {
 
     override val name: String = "Saavn"
@@ -149,11 +149,12 @@ class SaavnProvider(
             }
         }
 
-        // 3. Fallback search by title and artist
-        val searchQueries = listOfNotNull(
-            if (!title.isNullOrBlank() && !artist.isNullOrBlank()) "$title $artist" else null,
-            title
-        )
+        // 3. Fallback search by title and artist (single fast lookup)
+        val searchQueries = if (!title.isNullOrBlank() && !artist.isNullOrBlank()) {
+            listOf("$title $artist")
+        } else {
+            listOfNotNull(title?.takeIf { it.isNotBlank() })
+        }
         for (q in searchQueries) {
             try {
                 val hit = TrackMatching.bestPlayable(title, artist, durationSeconds, search(q))

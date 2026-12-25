@@ -92,6 +92,10 @@ class MainScreenViewModel(private val dataRepository: DataRepository, private va
     val soundOutput: StateFlow<com.example.musicapp.audio.SoundEngine.Output> = soundEngine.output
     val audioSignalInfo: StateFlow<com.example.musicapp.audio.AudioSignalInfo> = soundEngine.signalInfo
     val spatialStage: StateFlow<com.example.musicapp.audio.SpatialStageSnapshot> = soundEngine.spatialStage
+    val stemJobStatuses = com.example.musicapp.data.stems.StemSeparationScheduler.statuses
+    val modelDownloadState = com.example.musicapp.data.stems.StemModelManager.getInstance(context).state
+    val bundledModelError = com.example.musicapp.data.stems.StemModelManager.getInstance(context).bundledError
+    private var lastNonOffSpatialMode = com.example.musicapp.audio.director.SpatialMode.FULL
 
     // Song / Video switch: the current song's music video, if it has one.
     private val _availableVideoId = MutableStateFlow<String?>(null)
@@ -142,9 +146,9 @@ class MainScreenViewModel(private val dataRepository: DataRepository, private va
             ContextCompat.getMainExecutor(context)
         )
 
-        // Debounced search
+        // Debounced search (snappy 120ms so search completes under 2s total)
         viewModelScope.launch {
-            _searchQuery.debounce(220).collect { query ->
+            _searchQuery.debounce(120).collect { query ->
                 val trimmed = query.trim()
                 if (trimmed.isNotBlank()) executeSearch(trimmed)
             }
@@ -290,7 +294,7 @@ class MainScreenViewModel(private val dataRepository: DataRepository, private va
         }
         playSong(song)
         val settings = SettingsManager.getInstance(context)
-        if (settings.offlineMode.value || !settings.autoplay.value) return
+        if (!com.example.musicapp.data.network.NetworkStatus.isOnline(context) || !settings.autoplay.value) return
         radioSeedJob = viewModelScope.launch {
             val radio = withContext(kotlinx.coroutines.Dispatchers.IO) {
                 runCatching {
@@ -320,10 +324,14 @@ class MainScreenViewModel(private val dataRepository: DataRepository, private va
         var effective = queue.filter { it.title.isNotBlank() }.distinctBy { it.videoId }
         if (effective.none { it.videoId == song.videoId }) effective = listOf(song) + effective
 
-        if (SettingsManager.getInstance(context).offlineMode.value) {
+        if (!com.example.musicapp.data.network.NetworkStatus.isOnline(context)) {
             val downloads = MusicDownloadManager.getInstance(context)
             if (!downloads.isDownloaded(song.videoId)) {
-                android.widget.Toast.makeText(context, "Offline mode is on. Only downloaded music is available.", android.widget.Toast.LENGTH_SHORT).show()
+                android.widget.Toast.makeText(
+                    context,
+                    "You're offline. \"${song.title}\" isn't downloaded.",
+                    android.widget.Toast.LENGTH_SHORT
+                ).show()
                 return
             }
             effective = effective.filter { downloads.isDownloaded(it.videoId) }
@@ -525,4 +533,52 @@ class MainScreenViewModel(private val dataRepository: DataRepository, private va
     fun setSoundAdaptive(enabled: Boolean) = soundEngine.update(soundSettings.value.copy(adaptive = enabled))
 
     fun setSoundCheck(enabled: Boolean) = soundEngine.update(soundSettings.value.copy(soundCheck = enabled))
+
+    fun toggleSpatialBypass() {
+        val cur = soundSettings.value
+        val active = cur.spatialMode
+        if (active != com.example.musicapp.audio.director.SpatialMode.OFF) {
+            lastNonOffSpatialMode = active
+            soundEngine.update(cur.copy(spatialMode = com.example.musicapp.audio.director.SpatialMode.OFF))
+        } else {
+            val resumeMode = if (lastNonOffSpatialMode == com.example.musicapp.audio.director.SpatialMode.OFF) {
+                com.example.musicapp.audio.director.SpatialMode.FULL
+            } else {
+                lastNonOffSpatialMode
+            }
+            soundEngine.update(cur.copy(experimentalStageBetaEnabled = true, spatialMode = resumeMode))
+        }
+    }
+
+    fun logStageFeedback(song: SongInfo, isThumbsUp: Boolean): com.example.musicapp.audio.StageFeedbackEntry {
+        return soundEngine.logCurrentStageFeedback(
+            rating = if (isThumbsUp) "great" else "hurt",
+            songId = song.videoId,
+            songTitle = song.title,
+            posMs = _currentPosition.value
+        )
+    }
+
+    fun enablePublic3dFromFirstRun() {
+        val consent = com.example.musicapp.data.stems.StemConsentSettings.getInstance(context)
+        consent.markFirstRunPromptShown()
+        consent.grantConsent()
+        consent.setWifiOnly(true)
+        soundEngine.update(
+            soundSettings.value.copy(
+                experimentalStageBetaEnabled = true,
+                spatialMode = com.example.musicapp.audio.director.SpatialMode.FULL,
+                spatialIntensity = 1.0f,
+                comfortCap = true,
+                hrtfPackId = com.example.musicapp.audio.hrtf.BundledResourceHrtfProvider.PACK_MIT_KEMAR
+            )
+        )
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching { com.example.musicapp.data.stems.StemModelManager.getInstance(context).ensureModelReady() }
+        }
+    }
+
+    fun declinePublic3dFromFirstRun() {
+        com.example.musicapp.data.stems.StemConsentSettings.getInstance(context).markFirstRunPromptShown()
+    }
 }

@@ -14,8 +14,9 @@ android {
         applicationId = "com.example.musicapp"
         minSdk = 24
         targetSdk = 36
-        versionCode = 53
-        versionName = "3.0.11"
+        versionCode = 54
+        versionName = "3.1.0"
+        buildConfigField("boolean", "BUNDLED_MODEL", "false")
     }
 
     signingConfigs {
@@ -31,10 +32,18 @@ android {
     }
 
     buildTypes {
+        debug {
+            ndk {
+                abiFilters += listOf("x86_64", "arm64-v8a")
+            }
+        }
         release {
             // R8 shrinking/optimisation: smaller APK and faster code. Rules in proguard-rules.pro.
             isMinifyEnabled = true
             isShrinkResources = true
+            ndk {
+                abiFilters += listOf("arm64-v8a")
+            }
             val releaseConfig = signingConfigs.getByName("release")
             signingConfig = if (releaseConfig.storeFile != null && releaseConfig.storeFile!!.exists()) {
                 releaseConfig
@@ -42,6 +51,26 @@ android {
                 signingConfigs.getByName("debug")
             }
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+        }
+        create("release32") {
+            initWith(getByName("release"))
+            ndk {
+                abiFilters.clear()
+                abiFilters += listOf("armeabi-v7a")
+            }
+            matchingFallbacks += listOf("release")
+        }
+        create("bundledModel") {
+            initWith(getByName("release"))
+            isDefault = false
+            versionNameSuffix = "-bundled"
+            matchingFallbacks += listOf("release")
+            buildConfigField("boolean", "BUNDLED_MODEL", "true")
+        }
+    }
+    sourceSets {
+        getByName("bundledModel") {
+            assets.srcDirs("src/bundledModel/assets")
         }
     }
     compileOptions {
@@ -55,7 +84,7 @@ android {
     buildFeatures {
       compose = true
       aidl = false
-      buildConfig = false
+      buildConfig = true
       shaders = false
     }
 
@@ -144,6 +173,9 @@ dependencies {
 
   // Background downloads that survive the app closing
   implementation("androidx.work:work-runtime-ktx:2.10.1")
+
+  // On-device neural stem separation (HT-Demucs ONNX Runtime + XNNPACK/NNAPI)
+  implementation("com.microsoft.onnxruntime:onnxruntime-android:1.20.0")
 
   // Coil
   implementation("androidx.exifinterface:exifinterface:1.3.7")

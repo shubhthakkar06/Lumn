@@ -215,7 +215,7 @@ fun HomeScreen(
                 if (albums == null) ShelfPlaceholder("New releases")
                 else Shelf("New releases", albums, key = { it.id }) { album ->
                     MediaCard(album.title, album.subtitle, album.imageUrl, onClick = {
-                        album.id.toLongOrNull()?.let { onNavigate(Screen.Album(it, album.title, album.subtitle, album.imageUrl)) }
+                        onNavigate(Screen.Album(album.id.toLongOrNull() ?: 0L, album.title, album.subtitle, album.imageUrl, album.id))
                     })
                 }
             }

@@ -4,8 +4,10 @@ import android.app.Application
 import androidx.test.core.app.ApplicationProvider
 import com.example.musicapp.data.DataRepository
 import com.example.musicapp.data.network.SongInfo
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -14,6 +16,16 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
 class MainScreenViewModelTest {
+
+    @Before
+    fun setupOnline() {
+        com.example.musicapp.data.network.NetworkStatus.overrideForTest = true
+    }
+
+    @After
+    fun tearDown() {
+        com.example.musicapp.data.network.NetworkStatus.overrideForTest = null
+    }
 
     private class FakeDataRepository : DataRepository {
         val songs = listOf(SongInfo("test_id", "Test Title", "Test Artist", ""))
@@ -75,5 +87,21 @@ class MainScreenViewModelTest {
         assertEquals("a", viewModel.currentQueue.value[0].videoId)
         assertEquals("b", viewModel.currentQueue.value[1].videoId)
         assertEquals("c", viewModel.currentQueue.value[2].videoId)
+    }
+
+    @Test
+    fun testPlaySong_offlineBlocksUndownloadedPlaylistSong() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val repo = FakeDataRepository()
+        val viewModel = MainScreenViewModel(repo, app)
+        com.example.musicapp.data.network.NetworkStatus.overrideForTest = false
+        try {
+            val unDownloaded = SongInfo("undl_xyz", "Offline Blocked Song", "Some Artist", "")
+            viewModel.playSong(unDownloaded, listOf(unDownloaded))
+            assertEquals(null, viewModel.currentSong.value)
+            assertEquals(emptyList<SongInfo>(), viewModel.currentQueue.value)
+        } finally {
+            com.example.musicapp.data.network.NetworkStatus.overrideForTest = null
+        }
     }
 }

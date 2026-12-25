@@ -35,7 +35,9 @@ object TrackMatching {
         val artistScore = when {
             wantedArtist.isBlank() -> 0.72
             actualArtist == wantedArtist -> 1.0
+            actualArtist.replace(" ", "") == wantedArtist.replace(" ", "") -> 0.96
             actualArtist.contains(wantedArtist) || wantedArtist.contains(actualArtist) -> 0.9
+            actualArtist.replace(" ", "").contains(wantedArtist.replace(" ", "")) -> 0.88
             else -> tokenOverlap(wantedArtist, actualArtist)
         }
         if (artistScore < 0.45) return 0.0
@@ -94,11 +96,15 @@ object TrackMatching {
         val candSegs = segmentsOf(candidateRaw)
         if (wantedSegs.isEmpty() || candSegs.isEmpty()) return false
         val candTokens = candSegs.flatten().toSet()
+        val candJoined = normalize(candidateRaw).replace(" ", "")
         // If any multi-word featured artist segment in the wanted credits (e.g. "Rahat Fateh Ali Khan")
         // is completely absent from candidate credits while the candidate introduces a different
         // multi-word artist (e.g. "Neha Bhasin"), reject the swap.
         val missingDistinctSinger = wantedSegs.any { seg ->
-            seg.size >= 3 && seg.none { tok -> candTokens.any { cand -> tokenMatches(tok, cand) } }
+            val joinedSeg = seg.joinToString("")
+            seg.size >= 3 &&
+                !(joinedSeg.length >= 5 && candJoined.contains(joinedSeg)) &&
+                seg.none { tok -> candTokens.any { cand -> tokenMatches(tok, cand) } }
         }
         val wantedTokens = wantedSegs.flatten().toSet()
         val extraDistinctSinger = candSegs.any { seg ->

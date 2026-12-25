@@ -60,11 +60,7 @@ object SaavnCatalog {
     private const val CACHE_TTL_MS = 30 * 60 * 1000L
 
     private val json = Json { ignoreUnknownKeys = true }
-    private val http = OkHttpClient.Builder()
-        .connectTimeout(8, TimeUnit.SECONDS)
-        .readTimeout(12, TimeUnit.SECONDS)
-        .callTimeout(20, TimeUnit.SECONDS)
-        .build()
+    private val http = com.example.musicapp.data.network.OkHttpDownloader.FAST_SEARCH_CLIENT
 
     private data class Cached(val element: JsonElement, val atMs: Long)
     private val cache = ConcurrentHashMap<String, Cached>()
@@ -142,8 +138,17 @@ object SaavnCatalog {
         val id = obj.s("albumid").ifBlank { obj.s("id") }
         val title = unescape(obj.s("album").ifBlank { obj.s("title") }.ifBlank { obj.s("name") })
         if (id.isBlank() || title.isBlank()) return null
-        val artist = unescape(obj.s("primary_artists").ifBlank { obj.s("music") }.ifBlank { obj.s("subtitle") })
-        return AlbumRef(id, title, artist, hiRes(obj.s("image")), obj.s("year"), obj.s("release_date"))
+        val more = obj["more_info"].obj()
+        val artist = unescape(
+            obj.s("primary_artists")
+                .ifBlank { obj.s("music") }
+                .ifBlank { obj.s("subtitle") }
+                .ifBlank { more?.s("music").orEmpty() }
+                .ifBlank { more?.s("singers").orEmpty() }
+        )
+        val year = obj.s("year").ifBlank { more?.s("year").orEmpty() }
+        val rel = obj.s("release_date").ifBlank { more?.s("release_date").orEmpty() }
+        return AlbumRef(id, title, artist, hiRes(obj.s("image")), year, rel)
     }
 
     private fun playlistFrom(obj: JsonObject): PlaylistRef? {

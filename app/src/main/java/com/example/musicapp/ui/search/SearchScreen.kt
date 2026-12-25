@@ -1,5 +1,6 @@
 package com.example.musicapp.ui.search
 
+import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 
 import androidx.compose.foundation.Image
@@ -98,18 +99,80 @@ fun SearchScreen(
     var episodeResults by remember { mutableStateOf<List<com.example.musicapp.data.network.SongInfo>>(emptyList()) }
     LaunchedEffect(searchQuery) {
         val q = searchQuery.trim()
-        if (q.isBlank()) return@LaunchedEffect
-        kotlinx.coroutines.delay(250)
+        if (q.isBlank()) {
+            artistResults = emptyList()
+            albumResults = emptyList()
+            playlistResults = emptyList()
+            podcastResults = emptyList()
+            episodeResults = emptyList()
+            return@LaunchedEffect
+        }
+        if (!com.example.musicapp.data.network.NetworkStatus.isOnline(context)) {
+            artistResults = emptyList()
+            albumResults = emptyList()
+            playlistResults = emptyList()
+            podcastResults = emptyList()
+            episodeResults = emptyList()
+            return@LaunchedEffect
+        }
+        kotlinx.coroutines.delay(120)
+        val qLower = q.lowercase()
+        val qJoined = qLower.replace(" ", "")
         kotlinx.coroutines.coroutineScope {
-            launch { artistResults = runCatching { com.example.musicapp.data.catalog.SaavnCatalog.searchArtists(q, 10) }.getOrDefault(emptyList()) }
-            launch { albumResults = runCatching { com.example.musicapp.data.catalog.SaavnCatalog.searchAlbums(q, 12) }.getOrDefault(emptyList()) }
-            launch { playlistResults = runCatching { com.example.musicapp.data.catalog.SaavnCatalog.searchPlaylists(q, 12) }.getOrDefault(emptyList()) }
             launch {
-                // Shows (podcasts + YouTube channels) and the newest episodes of the best match.
-                val shows = runCatching { com.example.musicapp.data.catalog.Shows.search(q, 15) }.getOrDefault(emptyList())
+                val saavnJob = async {
+                    kotlinx.coroutines.withTimeoutOrNull(1_300L) {
+                        runCatching { com.example.musicapp.data.catalog.SaavnCatalog.searchArtists(q, 10) }.getOrNull()
+                    }.orEmpty()
+                }
+                val ytJob = async {
+                    kotlinx.coroutines.withTimeoutOrNull(2_200L) {
+                        runCatching { com.example.musicapp.data.catalog.YouTubeMusic.searchArtists(q, 8) }.getOrNull()
+                    }.orEmpty()
+                }
+                val merged = (ytJob.await() + saavnJob.await())
+                    .distinctBy { it.name.trim().lowercase() }
+                    .sortedByDescending { a ->
+                        val n = a.name.trim().lowercase()
+                        val nj = n.replace(" ", "")
+                        when {
+                            n == qLower || nj == qJoined -> 3
+                            n.startsWith(qLower) || qJoined.contains(nj) && nj.length >= 4 -> 2
+                            n.contains(qLower) || qLower.contains(n) -> 1
+                            else -> 0
+                        }
+                    }
+                artistResults = merged
+            }
+            launch {
+                val saavnJob = async {
+                    kotlinx.coroutines.withTimeoutOrNull(1_300L) {
+                        runCatching { com.example.musicapp.data.catalog.SaavnCatalog.searchAlbums(q, 12) }.getOrNull()
+                    }.orEmpty()
+                }
+                val ytJob = async {
+                    kotlinx.coroutines.withTimeoutOrNull(2_200L) {
+                        runCatching { com.example.musicapp.data.catalog.YouTubeMusic.searchAlbums(q, 10) }.getOrNull()
+                    }.orEmpty()
+                }
+                albumResults = (saavnJob.await() + ytJob.await())
+                    .distinctBy { "${it.title.trim().lowercase()}|${it.subtitle.trim().lowercase()}" }
+            }
+            launch {
+                playlistResults = kotlinx.coroutines.withTimeoutOrNull(1_300L) {
+                    runCatching { com.example.musicapp.data.catalog.SaavnCatalog.searchPlaylists(q, 12) }.getOrNull()
+                }.orEmpty()
+            }
+            launch {
+                // Shows (podcasts + YouTube channels) and newest episodes with tight timeout so search stays fast.
+                val shows = kotlinx.coroutines.withTimeoutOrNull(1_500L) {
+                    runCatching { com.example.musicapp.data.catalog.Shows.search(q, 12) }.getOrNull()
+                }.orEmpty()
                 podcastResults = shows
                 episodeResults = shows.firstOrNull()?.let { top ->
-                    runCatching { com.example.musicapp.data.catalog.Shows.detail(top)?.episodes?.take(6) }.getOrNull()
+                    kotlinx.coroutines.withTimeoutOrNull(1_400L) {
+                        runCatching { com.example.musicapp.data.catalog.Shows.detail(top)?.episodes?.take(5) }.getOrNull()
+                    }
                 }.orEmpty()
             }
         }
@@ -361,8 +424,39 @@ fun SearchScreen(
                     }
                 }
                 is MainScreenUiState.Success -> {
+                    val derivedArtists = if (artistResults.isNotEmpty()) artistResults else {
+                        val qTokens = searchQuery.trim().lowercase().replace(" ", "")
+                        state.songs.flatMap { song ->
+                            splitArtistCredits(song.artist).map { name ->
+                                com.example.musicapp.data.catalog.ArtistRef(
+                                    id = "song:${name.lowercase()}",
+                                    name = name,
+                                    imageUrl = song.albumArtUrl
+                                )
+                            }
+                        }.distinctBy { it.name.lowercase() }
+                            .sortedByDescending { a ->
+                                val aj = a.name.lowercase().replace(" ", "")
+                                if (qTokens.contains(aj) && aj.length >= 3) 2 else 0
+                            }
+                            .take(8)
+                    }
+                    val derivedAlbums = if (albumResults.isNotEmpty()) albumResults else {
+                        state.songs.filter { it.albumName.isNotBlank() && !it.albumName.equals(it.title, true) }
+                            .distinctBy { it.albumName.lowercase() }
+                            .map { s ->
+                                com.example.musicapp.data.catalog.AlbumRef(
+                                    id = "search:${s.albumName}",
+                                    title = s.albumName,
+                                    subtitle = s.artist,
+                                    imageUrl = s.albumArtUrl,
+                                    year = s.releaseDate
+                                )
+                            }
+                            .take(10)
+                    }
                     if (selectedFilterChip == 0) {
-                        artistResults.firstOrNull()?.let { top ->
+                        derivedArtists.firstOrNull()?.let { top ->
                             item(key = "top-artist") {
                                 Text("Top result", style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold), color = Color.White)
                                 Spacer(Modifier.height(8.dp))
@@ -371,9 +465,9 @@ fun SearchScreen(
                             }
                         }
                         item(key = "album-shelf") {
-                            com.example.musicapp.ui.components.Shelf("Albums", albumResults, key = { it.id }) { a ->
+                            com.example.musicapp.ui.components.Shelf("Albums", derivedAlbums, key = { it.id }) { a ->
                                 com.example.musicapp.ui.components.MediaCard(a.title, listOf(a.subtitle, a.year).filter { it.isNotBlank() }.joinToString(" • "), a.imageUrl, onClick = {
-                                    a.id.toLongOrNull()?.let { onNavigate(Screen.Album(it, a.title, a.subtitle, a.imageUrl)) }
+                                    onNavigate(Screen.Album(a.id.toLongOrNull() ?: 0L, a.title, a.subtitle, a.imageUrl, a.id))
                                 })
                             }
                         }
@@ -415,8 +509,8 @@ fun SearchScreen(
                                 }
                             }
                         }
-                        2 -> if (artistResults.isEmpty()) item { Text("No artists found", color = Color(0xFF909AAB), modifier = Modifier.padding(vertical = 24.dp)) }
-                        else items(artistResults, key = { "artist-${it.id}" }) { a ->
+                        2 -> if (derivedArtists.isEmpty()) item { Text("No artists found", color = Color(0xFF909AAB), modifier = Modifier.padding(vertical = 24.dp)) }
+                        else items(derivedArtists, key = { "artist-${it.id}-${it.name}" }) { a ->
                             SearchResultRow(a.name, "Artist", a.imageUrl, circle = true) { onNavigate(Screen.Artist(a.name, a.imageUrl)) }
                         }
                         4 -> if (playlistResults.isEmpty()) item { Text("No playlists found", color = Color(0xFF909AAB), modifier = Modifier.padding(vertical = 24.dp)) }
@@ -425,10 +519,10 @@ fun SearchScreen(
                                 onNavigate(Screen.Mix("playlist:${pl.id}", pl.title, pl.subtitle, pl.imageUrl))
                             }
                         }
-                        5 -> if (albumResults.isEmpty()) item { Text("No albums found", color = Color(0xFF909AAB), modifier = Modifier.padding(vertical = 24.dp)) }
-                        else items(albumResults, key = { "al-${it.id}" }) { a ->
+                        5 -> if (derivedAlbums.isEmpty()) item { Text("No albums found", color = Color(0xFF909AAB), modifier = Modifier.padding(vertical = 24.dp)) }
+                        else items(derivedAlbums, key = { "al-${it.id}-${it.title}" }) { a ->
                             SearchResultRow(a.title, listOf("Album", a.subtitle, a.year).filter { it.isNotBlank() }.joinToString(" • "), a.imageUrl) {
-                                a.id.toLongOrNull()?.let { onNavigate(Screen.Album(it, a.title, a.subtitle, a.imageUrl)) }
+                                onNavigate(Screen.Album(a.id.toLongOrNull() ?: 0L, a.title, a.subtitle, a.imageUrl, a.id))
                             }
                         }
                         6 -> {
@@ -707,6 +801,10 @@ fun SearchScreen(
             onViewArtist = { artistName ->
                 selectedSongForOptions = null
                 onNavigate(Screen.Artist(artistName))
+            },
+            onViewAlbum = { albumTitle, artistName, coverUrl ->
+                selectedSongForOptions = null
+                onNavigate(Screen.Album(0L, albumTitle, artistName, coverUrl))
             }
         )
     }

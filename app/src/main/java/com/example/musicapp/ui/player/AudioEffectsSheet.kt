@@ -30,6 +30,8 @@ import com.example.musicapp.audio.OutputKind
 import com.example.musicapp.audio.SoundMode
 import com.example.musicapp.audio.SpatialStageSnapshot
 import com.example.musicapp.audio.StemSpatialState
+import com.example.musicapp.audio.director.SpatialMode
+import com.example.musicapp.audio.hrtf.BundledResourceHrtfProvider
 import com.example.musicapp.ui.main.MainScreenViewModel
 import kotlin.math.PI
 import kotlin.math.cos
@@ -118,9 +120,131 @@ fun AudioEffectsSheet(
             Spacer(Modifier.height(10.dp))
             Text(settings.mode.blurb, color = Color(0xFF94A3B8), fontSize = 13.sp)
 
-            if (!studio && settings.room3d > 0.05f) {
+            if (!studio && (settings.room3d > 0.05f || settings.spatialMode != SpatialMode.OFF)) {
                 Spacer(Modifier.height(14.dp))
                 Spatial3dStageCard(snapshot = spatialStage, room3d = settings.room3d, accent = accent)
+            }
+
+            Spacer(Modifier.height(14.dp))
+            Row(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Color(0xFF1A2538)).border(1.dp, Color(0xFF2D3E58), RoundedCornerShape(14.dp)).padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("Experimental 3D Stage (beta)", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                    Text(
+                        if (settings.experimentalStageBetaEnabled) "Opt-in active: cached 6-stem HRTF binaural stage enabled" else "Off by default (stereo mastering only)",
+                        color = Color(0xFF94A3B8),
+                        fontSize = 11.sp
+                    )
+                }
+                Switch(
+                    checked = settings.experimentalStageBetaEnabled,
+                    enabled = !studio,
+                    onCheckedChange = { on ->
+                        viewModel.tweakSound {
+                            it.copy(
+                                experimentalStageBetaEnabled = on,
+                                spatialMode = if (on && it.spatialMode == SpatialMode.OFF) SpatialMode.SUBTLE else if (!on) SpatialMode.OFF else it.spatialMode
+                            )
+                        }
+                    }
+                )
+            }
+            if (settings.experimentalStageBetaEnabled) {
+                Spacer(Modifier.height(6.dp))
+                OutlinedButton(
+                    onClick = { viewModel.tweakSound { it.copy(spatialMode = SpatialMode.OFF) } },
+                    enabled = !studio && settings.spatialMode != SpatialMode.OFF,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        if (settings.spatialMode == SpatialMode.OFF) "Bypassed (Original Stereo Active)" else "Bypass 3D Stage (Instant A/B)",
+                        color = if (settings.spatialMode == SpatialMode.OFF) Color(0xFF00F59B) else Color(0xFFF59E0B),
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 12.sp
+                    )
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+            Text("Binaural Stage Director (HRTF)", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+            Spacer(Modifier.height(8.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                SpatialMode.entries.forEach { sm ->
+                    val sel = settings.spatialMode == sm
+                    Box(
+                        Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(if (sel) accent else Color(0xFF1E293B))
+                            .clickable { viewModel.tweakSound { it.copy(spatialMode = sm) } }
+                            .padding(vertical = 8.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(sm.label, color = if (sel) Color.Black else Color.White, fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+                    }
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(
+                    BundledResourceHrtfProvider.PACK_MIT_KEMAR to "MIT KEMAR",
+                    BundledResourceHrtfProvider.PACK_SADIE_D1 to "SADIE II D1"
+                ).forEach { (id, title) ->
+                    val sel = settings.hrtfPackId == id
+                    Box(
+                        Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(if (sel) Color(0xFF38BDF8) else Color(0xFF1E293B))
+                            .clickable { viewModel.tweakSound { it.copy(hrtfPackId = id) } }
+                            .padding(vertical = 7.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(title, color = if (sel) Color.Black else Color.White, fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+                    }
+                }
+            }
+            SoundSlider("Director Intensity", "Alpha mix & movement budget (0–100%)", settings.spatialIntensity.coerceIn(0f, 1f), 0f..1f, percent = true, enabled = !studio && settings.spatialMode != SpatialMode.OFF, accent = accent) { v ->
+                viewModel.tweakSound { it.copy(spatialIntensity = v) }
+            }
+            Row(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Color(0xFF161F2E)).padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("Comfort cap", color = Color.White, fontWeight = FontWeight.SemiBold)
+                    Text("Enforces <= 30 deg/s H, <= 12 deg/s V speed limits", color = Color(0xFF94A3B8), fontSize = 12.sp)
+                }
+                Switch(checked = settings.comfortCap, enabled = !studio, onCheckedChange = { c -> viewModel.tweakSound { it.copy(comfortCap = c) } })
+            }
+            Spacer(Modifier.height(8.dp))
+            Row(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Color(0xFF161F2E)).padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("Head tracking (when supported)", color = Color.White, fontWeight = FontWeight.SemiBold)
+                    Text("Compensates stage orientation via Android head tracker", color = Color(0xFF94A3B8), fontSize = 12.sp)
+                }
+                Switch(checked = settings.headTrackingEnabled, enabled = !studio, onCheckedChange = { h -> viewModel.tweakSound { it.copy(headTrackingEnabled = h) } })
+            }
+            Spacer(Modifier.height(8.dp))
+            Row(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Color(0xFF161F2E)).padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("ITD clamp (<= 0.5 ms) & >1.5 kHz align", color = Color.White, fontWeight = FontWeight.SemiBold)
+                    Text("Conditioned HRIR vs raw unclamped phase/ITD", color = Color(0xFF94A3B8), fontSize = 12.sp)
+                }
+                Switch(
+                    checked = settings.itdClampEnabled && settings.highFreqPhaseAlignEnabled,
+                    enabled = !studio,
+                    onCheckedChange = { on ->
+                        viewModel.tweakSound { it.copy(itdClampEnabled = on, highFreqPhaseAlignEnabled = on) }
+                    }
+                )
             }
 
             Spacer(Modifier.height(18.dp))
@@ -250,19 +374,38 @@ private fun Spatial3dStageCard(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Column {
-                Text("Live 3D Stage Director", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+            Column(Modifier.weight(1f)) {
+                Text(
+                    if (snapshot.usingCachedStems) "Live 3D Stage Director (6-Stem HRTF)" else "Live 3D Stage Director",
+                    color = Color.White,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 13.sp
+                )
                 if (snapshot.active) {
                     Text(
-                        "${snapshot.stageMood} · Peak ${(snapshot.peakIntensity * 100).roundToInt()}%",
+                        "${snapshot.stageMood} · Motion ${snapshot.movingStemCount}/${snapshot.movingBudgetMax} · Peak ${(snapshot.peakIntensity * 100).roundToInt()}%",
                         color = Color(0xFF94A3B8),
                         fontSize = 11.sp
                     )
+                    if (snapshot.latencyReport.isNotBlank()) {
+                        Text(snapshot.latencyReport, color = Color(0xFF64748B), fontSize = 10.sp)
+                    }
+                    snapshot.lowConfidenceReason?.let { reason ->
+                        Text("Restraint: $reason", color = Color(0xFFF59E0B), fontSize = 10.sp)
+                    }
                 }
             }
             Text(
-                if (snapshot.active) "3D Spherical" else "Waiting for audio…",
-                color = if (snapshot.active) Color(0xFF00F59B) else Color(0xFF64748B),
+                when {
+                    snapshot.usingCachedStems -> "Stems Active"
+                    snapshot.active -> "Stereo Stage"
+                    else -> "Waiting…"
+                },
+                color = when {
+                    snapshot.usingCachedStems -> Color(0xFF00F59B)
+                    snapshot.active -> Color(0xFF38BDF8)
+                    else -> Color(0xFF64748B)
+                },
                 fontSize = 11.sp,
                 fontWeight = FontWeight.SemiBold
             )

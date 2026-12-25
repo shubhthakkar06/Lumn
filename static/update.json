@@ -1,7 +1,7 @@
 {
-  "versionName": "3.0.11",
-  "versionCode": 53,
-  "minimumVersionCode": 53,
-  "apkUrl": "https://github.com/shubhthakkar06/Lumn/releases/download/v3.0.11/Lumn.apk",
-  "releaseNotes": "Rivara 3.0.11: Purge stale cached audio streams on upgrade, rank Rahat Fateh Ali Khan's Jag Ghoomeya #1 above covers & unlabeled female versions, and surface Bollywood hits on artist pages."
+  "versionName": "3.1.0",
+  "versionCode": 54,
+  "minimumVersionCode": 54,
+  "apkUrl": "https://github.com/shubhthakkar06/Lumn/releases/download/v3.1.0/Lumn.apk",
+  "releaseNotes": "Rivara 3.1.0: Sub-2s search with global artists & movie albums, faster stream resolution & bounded parallel downloads, offline playback guard for un-downloaded playlist songs, auto-download when adding to downloaded playlists, interactive song-barcode scrubber & blurred art player, Mix-Preserving Delta 3D stage, and an upgraded Android Auto Library hub."
 }

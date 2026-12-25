@@ -87,8 +87,8 @@ class TrackDataSource(
             // Upstream is never contacted for fully cached content.
             return cachedFactory.createDataSource() to dataSpec.buildUpon().setUri("https://cache.rivara.invalid/$key").setKey(key).build()
         }
-        if (SettingsManager.getInstance(context).offlineMode.value) {
-            throw TrackUnavailableException("Offline mode: \"${ref.title}\" isn't downloaded.")
+        if (!com.example.musicapp.data.network.NetworkStatus.isOnline(context)) {
+            throw TrackUnavailableException("Offline: \"${ref.title}\" isn't downloaded.")
         }
         val isRetry = ref.id in fallbackRequested || ref.id in refreshRequested
         val url = ref.episodeUrl

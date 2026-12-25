@@ -10,7 +10,11 @@ import coil3.intercept.Interceptor
 import coil3.request.ImageResult
 import coil3.request.crossfade
 import com.example.musicapp.data.cache.ArtworkCache
+import com.example.musicapp.data.stems.StemModelManager
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okio.Path.Companion.toOkioPath
 import java.io.File
@@ -23,6 +27,12 @@ class RivaraApp : Application(), SingletonImageLoader.Factory {
         runCatching { com.example.musicapp.wear.WatchBridge.get(this).start() }
         // Warm download catalog + backfill offline artwork for existing downloaded tracks.
         runCatching { com.example.musicapp.data.download.MusicDownloadManager.getInstance(this) }
+        // On the bundledModel test variant, stream-copy & SHA-256 verify the bundled model on launch.
+        if (BuildConfig.BUNDLED_MODEL) {
+            CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+                runCatching { StemModelManager.getInstance(this@RivaraApp).ensureBundledModelInstalledIfApplicable() }
+            }
+        }
     }
 
     override fun newImageLoader(context: PlatformContext): ImageLoader {

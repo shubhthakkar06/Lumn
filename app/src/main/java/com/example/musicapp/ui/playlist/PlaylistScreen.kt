@@ -305,6 +305,10 @@ fun PlaylistScreen(
             onViewArtist = { artistName ->
                 showSongMenu = false
                 onNavigate?.invoke(Screen.Artist(artistName))
+            },
+            onViewAlbum = { albumTitle, artist, cover ->
+                showSongMenu = false
+                onNavigate?.invoke(Screen.Album(0L, albumTitle, artist, cover))
             }
         )
     }
@@ -625,7 +629,14 @@ fun PlaylistScreen(
                                     if (currentTrackIsVisible) {
                                         viewModel.togglePlayPause()
                                     } else if (filteredSongs.isNotEmpty()) {
-                                        viewModel.playSong(filteredSongs.first(), filteredSongs)
+                                        val isOnline = com.example.musicapp.data.network.NetworkStatus.isOnline(context)
+                                        val start = if (isOnline) {
+                                            filteredSongs.first()
+                                        } else {
+                                            filteredSongs.firstOrNull { downloadManager.isDownloaded(it.videoId) }
+                                                ?: filteredSongs.first()
+                                        }
+                                        viewModel.playSong(start, filteredSongs)
                                     }
                                 },
                             contentAlignment = Alignment.Center

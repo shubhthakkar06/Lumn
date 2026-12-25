@@ -1,0 +1,10 @@
+# Rivara v3.1.0 Release Notes (Experimental 3D Stage Director Beta)
+
+- **Experimental 3D Stage (beta) — Opt-In & Off by Default**: Enable under *Rivara Sound* (`AudioEffectsSheet`) or *Settings -> 3D Stage Director*, with one-tap **Bypass 3D Stage** switching back to original stereo mastering at any time.
+- **Full Playback Pipeline Integration**: Plays cached HT-Demucs 6-stem/4-stem WAVs sample-aligned inside `PlaybackService` (`CinematicAudioProcessor` + `WavStemStreamReader` + `BinauralStreamAdapter`), crossfading smoothly (`450 ms`) at section boundaries across seek, pause, skip, and gapless transitions.
+- **Section-Aware Stage Director & HRTF Conditioning**: Uses Essentia/madmom-class spectral-flux beat/downbeat + self-similarity section analysis (`StemAnalyzer`) and constrained spherical optimization (`StageDirector`) with swappable **MIT KEMAR** / **SADIE II D1** HRIR packs, toggleable `<= 0.38 ms` ITD cap & `> 1.5 kHz` duplex phase alignment vs raw HRIR, rear-azimuth guards (`|az| <= 110 deg` for vocals/rhythm), and stem-quality residual guards.
+- **Cache Management, CSV Tuning Export & Thermal/Battery Safeguards**: Clear or re-separate per-track cached stems cleanly, pause background separation automatically when battery `< 15%` (unplugged) or device thermal state reaches Severe / `>= 42°C`, export A/B listening markers (`director_feedback_log.csv`), and summarize `hurt`-correlated PerceptualConfig constants via `tools/analyze_feedback_csv.py`.
+- **ABI Compatibility & APK Variants (`minSdk 24` / Android 7.0+)**:
+  - `app-release.apk` (**`26 MB`**, `arm64-v8a`): recommended for all modern 64-bit Android phones.
+  - `app-release32.apk` (**`21 MB`**, `armeabi-v7a`): dedicated 32-bit build for legacy Android 7–11 phones without `arm64-v8a`. Note: 32-bit users with `< 3.5 GB` RAM automatically fall back to 4-stem HT-Demucs; 32-bit virtual address caps (`~3 GB`) may restrict large ONNX runs on low-RAM 32-bit devices. `x86`/`x86_64` ABIs are excluded from release APKs (`x86_64` is kept in `debug` builds for emulators), so `arm`-only release APKs will not install on x86-only emulators without ARM translation.
+

@@ -27,3 +27,5 @@ local.properties
 /yt_player_android.json
 /yt_search.json
 HACKATHON_REVIEW.md
+/dist/
+*.onnx

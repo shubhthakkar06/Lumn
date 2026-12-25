@@ -55,6 +55,7 @@ import com.example.musicapp.ui.playlist.PlaylistScreen
 import com.example.musicapp.ui.recents.RecentsScreen
 import com.example.musicapp.ui.search.SearchScreen
 import com.example.musicapp.ui.settings.SettingsScreen
+import com.example.musicapp.ui.settings.StageDirectorDebugScreen
 import kotlinx.coroutines.launch
 
 @Composable
@@ -86,6 +87,32 @@ fun MainScreen(
 
     var isPlayerExpanded by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     var showConnectFromMini by remember { mutableStateOf(false) }
+    val stemConsent = remember { com.example.musicapp.data.stems.StemConsentSettings.getInstance(context) }
+    val firstRun3dPromptShown by stemConsent.firstRunPromptShown.collectAsStateWithLifecycle()
+
+    if (!com.example.musicapp.BuildConfig.BUNDLED_MODEL && !firstRun3dPromptShown) {
+        AlertDialog(
+            onDismissRequest = { viewModel.declinePublic3dFromFirstRun() },
+            containerColor = Color(0xFF131A26),
+            title = { Text("Enable 3D audio?", color = Color.White, fontWeight = FontWeight.Bold) },
+            text = {
+                Text(
+                    "Enable 3D audio? (downloads about 57 MB, Wi-Fi only)",
+                    color = Color(0xFFCBD5E1)
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = { viewModel.enablePublic3dFromFirstRun() }) {
+                    Text("Yes", color = Color(0xFF00F59B), fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { viewModel.declinePublic3dFromFirstRun() }) {
+                    Text("No", color = Color(0xFF94A3B8))
+                }
+            }
+        )
+    }
 
     LaunchedEffect(sharedPlaylist) {
         sharedPlaylist?.let { playlist ->
@@ -196,7 +223,14 @@ fun MainScreen(
                         onBack = { popBack() },
                         onNavigate = { navigateTo(it) }
                     )
-                    is Screen.Settings -> SettingsScreen(onBack = { popBack() })
+                    is Screen.Settings -> SettingsScreen(
+                        onBack = { popBack() },
+                        onOpenDirectorDebug = { navigateTo(Screen.StageDirectorDebug) }
+                    )
+                    is Screen.StageDirectorDebug -> StageDirectorDebugScreen(
+                        viewModel = viewModel,
+                        onBack = { popBack() }
+                    )
                     is Screen.Recents -> RecentsScreen(
                         onBack = { popBack() },
                         viewModel = viewModel,
@@ -343,6 +377,10 @@ fun MainScreen(
                         onNavigateToArtist = { artistName ->
                             isPlayerExpanded = false
                             navigateTo(Screen.Artist(artistName.trim()))
+                        },
+                        onNavigateToAlbum = { albumTitle, artistName, coverUrl ->
+                            isPlayerExpanded = false
+                            navigateTo(Screen.Album(0L, albumTitle, artistName, coverUrl))
                         }
                     )
                 }
@@ -545,8 +583,19 @@ fun FloatingCapsulePlayer(
                 }
             }
 
-            // Real-time Holographic Progress Line
-            MiniPlayerProgressBar(viewModel = viewModel, accentColor = accentColor)
+            // Rivara Song-Barcode Scrubber (unique per song, draggable cursor to seek back/forward)
+            val currentPosition = viewModel?.currentPosition?.collectAsStateWithLifecycle()?.value ?: 0L
+            val duration = viewModel?.duration?.collectAsStateWithLifecycle()?.value ?: (song.durationSeconds * 1000L)
+            com.example.musicapp.ui.player.SongBarcodeSlider(
+                songId = song.videoId,
+                currentPositionMs = currentPosition,
+                totalDurationMs = duration,
+                onSeek = { targetMs -> viewModel?.seekTo(targetMs) },
+                activeColor = accentColor,
+                compact = true,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp)
+            )
+            Spacer(modifier = Modifier.height(4.dp))
         }
     }
 }

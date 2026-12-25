@@ -55,4 +55,40 @@ class RelevanceTest {
         assertTrue("popular $sPop vs obscure $sObs", sPop > sObs)
         assertTrue("popular $sPop vs remix $sRemix", sPop > sRemix)
     }
+
+    @Test
+    fun countingStarsByOneRepublicRanksOriginalFirst() {
+        val q = "counting stars by one republic"
+        val orig = SongInfo("yt_orig", "Counting Stars", "OneRepublic", "", popularityScore = 2_000_000_000L)
+        val cover = SongInfo("yt_cov", "Counting Stars (Acoustic Cover)", "Random Cover Artist", "", popularityScore = 500_000L)
+        assertTrue(router.relevance(q, orig) > router.relevance(q, cover))
+    }
+
+    @Test
+    fun searchFinishesUnderTwoSecondsEvenWhenSlowProviderHangs() = kotlinx.coroutines.runBlocking {
+        val slowSaavn = object : MusicProvider {
+            override val name = "Saavn"
+            override val isOfficial = false
+            override suspend fun search(query: String): List<SongInfo> {
+                kotlinx.coroutines.delay(5_000L)
+                return listOf(SongInfo("saavn_late", "Late", "Slow", ""))
+            }
+            override suspend fun resolveStream(trackRef: String, title: String?, artist: String?, durationSeconds: Long, quality: StreamQuality) =
+                StreamResult.Failure("timeout")
+        }
+        val fastYt = object : MusicProvider {
+            override val name = "YouTube"
+            override val isOfficial = false
+            override suspend fun search(query: String): List<SongInfo> =
+                listOf(SongInfo("yt_fast", "Counting Stars", "OneRepublic", ""))
+            override suspend fun resolveStream(trackRef: String, title: String?, artist: String?, durationSeconds: Long, quality: StreamQuality) =
+                StreamResult.Failure("n/a")
+        }
+        val timedRouter = ProviderRouter(providers = listOf(slowSaavn, fastYt))
+        val start = System.currentTimeMillis()
+        val res = timedRouter.search("counting stars by one republic")
+        val elapsedMs = System.currentTimeMillis() - start
+        assertTrue("Expected Counting Stars result", res.any { it.title == "Counting Stars" && it.artist == "OneRepublic" })
+        assertTrue("Expected < 2000ms search, took ${elapsedMs}ms", elapsedMs < 2_000L)
+    }
 }

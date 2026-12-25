@@ -4,6 +4,9 @@ import com.example.musicapp.data.network.OkHttpDownloader
 import com.example.musicapp.data.network.SongInfo
 import com.example.musicapp.data.network.YouTubeVideoIdParser
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import org.schabi.newpipe.extractor.NewPipe
 import org.schabi.newpipe.extractor.ServiceList
@@ -72,14 +75,20 @@ class YoutubeProvider : MusicProvider {
         results
     }
 
+    private val probeHttp = OkHttpDownloader.SHARED_CLIENT.newBuilder()
+        .connectTimeout(1_000, java.util.concurrent.TimeUnit.MILLISECONDS)
+        .readTimeout(1_200, java.util.concurrent.TimeUnit.MILLISECONDS)
+        .callTimeout(1_400, java.util.concurrent.TimeUnit.MILLISECONDS)
+        .build()
+
     private fun probeAudioUrl(url: String): Boolean = runCatching {
         val req = okhttp3.Request.Builder()
             .url(url)
             .header("User-Agent", OkHttpDownloader.DESKTOP_USER_AGENT)
             .header("Accept", "*/*")
-            .header("Range", "bytes=0-1023")
+            .header("Range", "bytes=0-511")
             .build()
-        OkHttpDownloader.SHARED_CLIENT.newCall(req).execute().use { resp ->
+        probeHttp.newCall(req).execute().use { resp ->
             val ct = resp.body?.contentType()?.let { "${it.type}/${it.subtype}" }.orEmpty().lowercase()
             resp.isSuccessful && !ct.startsWith("text/") && !ct.contains("html") && !ct.contains("json")
         }
@@ -111,18 +120,29 @@ class YoutubeProvider : MusicProvider {
                     under + over + unknown
                 }
 
-                // Verify top candidates so HTTP 403 streams (e.g. restricted itag) fall forward automatically.
-                for (cand in ranked.take(4)) {
-                    val u = cand.content ?: continue
-                    if (ranked.size == 1 || probeAudioUrl(u)) {
+                // Probe top candidates in parallel (max 1.4s total instead of sequential 4x probes)
+                val top = ranked.take(3).mapNotNull { cand -> cand.content?.takeIf { it.isNotBlank() }?.let { cand to it } }
+                if (top.size == 1) {
+                    val (cand, url) = top[0]
+                    val kbps = cand.averageBitrate.takeIf { it in 1..2_000 }
+                        ?: (cand.bitrate / 1000).takeIf { it > 0 } ?: 128
+                    return url to kbps.coerceAtLeast(64)
+                } else if (top.isNotEmpty()) {
+                    val passed = runBlocking {
+                        coroutineScope {
+                            top.map { (cand, url) ->
+                                async(Dispatchers.IO) { cand to (url to probeAudioUrl(url)) }
+                            }.map { it.await() }
+                        }
+                    }.firstOrNull { it.second.second }
+                    if (passed != null) {
+                        val cand = passed.first
                         val kbps = cand.averageBitrate.takeIf { it in 1..2_000 }
-                            ?: (cand.bitrate / 1000).takeIf { it > 0 }
-                            ?: 128
-                        return u to kbps.coerceAtLeast(64)
+                            ?: (cand.bitrate / 1000).takeIf { it > 0 } ?: 128
+                        return passed.second.first to kbps.coerceAtLeast(64)
                     }
                 }
 
-                // Last-resort candidate if all probes failed transiently or video-only fallback
                 val fallbackUrl = ranked.firstNotNullOfOrNull { stream ->
                     stream.content?.takeIf { it.isNotBlank() }?.let { url ->
                         val kbps = stream.averageBitrate.takeIf { it in 1..2_000 } ?: 128
@@ -133,9 +153,9 @@ class YoutubeProvider : MusicProvider {
                 val vUrl = streamExtractor.videoStreams.firstOrNull { !it.content.isNullOrBlank() }?.content
                 if (vUrl != null) return vUrl to 128
                 return null
-            } catch (e: org.schabi.newpipe.extractor.exceptions.ContentNotAvailableException) {
+            } catch (_: org.schabi.newpipe.extractor.exceptions.ContentNotAvailableException) {
                 return null
-            } catch (e: Exception) {
+            } catch (_: Exception) {
                 if (attempt == 1) return null
             }
         }

@@ -71,6 +71,9 @@ class CinematicDsp(
     private var rmsSquare = 0.04
     private var soundCheckGain = 1f
     private var limiterGain = 1f
+    // Last 3 pre-limited samples per channel for causal 4x Catmull-Rom inter-sample true-peak detection
+    private var tpL2 = 0f; private var tpL1 = 0f; private var tpL0 = 0f
+    private var tpR2 = 0f; private var tpR1 = 0f; private var tpR0 = 0f
 
     // Smoothed scalar parameters.
     private var gWidth = 0f; private var gCross = 0f; private var gEr = 0f; private var gRev = 0f
@@ -130,6 +133,8 @@ class CinematicDsp(
         rmsSquare = 0.04
         soundCheckGain = 1f
         limiterGain = 1f
+        tpL2 = 0f; tpL1 = 0f; tpL0 = 0f
+        tpR2 = 0f; tpR1 = 0f; tpR0 = 0f
     }
 
     /** Seeds the 3D stage director uniquely per track so every song plans its own geometry. */
@@ -147,24 +152,30 @@ class CinematicDsp(
         current = p
     }
 
-    /** Processes [frames] interleaved stereo frames in place. */
-    fun process(buffer: FloatArray, frames: Int) {
+    /**
+     * Processes [frames] interleaved stereo frames in place.
+     * When [externalSpatialActive] is true (6-stem binaural / delta stage already ran upstream),
+     * internal STFT spatialization, artificial M/S spread, Bauer crossfeed, and hall reverb are
+     * suppressed so HRTF cues stay uncolored while mastering EQ, clarity, punch, Sound Check,
+     * and the -1.0 dBTP true-peak limiter still process the spatial signal.
+     */
+    fun process(buffer: FloatArray, frames: Int, externalSpatialActive: Boolean = false) {
         val p = target
         if (appliedVersion != targetVersion) {
             appliedVersion = targetVersion
             applyTone(p)
         }
         val active = p.enabled
-        val tWidth = if (active) p.width * 0.85f else 0f
-        val tCross = if (active) p.crossfeed * 0.40f else 0f
-        val tEr = if (active) p.space * 0.20f else 0f
-        val tRev = if (active) p.space * 0.16f else 0f
+        val tWidth = if (active && !externalSpatialActive) p.width * 0.85f else 0f
+        val tCross = if (active && !externalSpatialActive) p.crossfeed * 0.40f else 0f
+        val tEr = if (active && !externalSpatialActive) p.space * 0.20f else 0f
+        val tRev = if (active && !externalSpatialActive) p.space * 0.16f else 0f
         val tPunch = if (active) p.punch else 0f
         val tClarity = if (active) p.clarity else 0f
-        val tRoom3d = if (active) p.room3d else 0f
+        val tRoom3d = if (active && !externalSpatialActive) p.room3d else 0f
         val boost = if (active) max(0f, max(p.bassDb, max(p.trebleDb, p.presenceDb))) else 0f
         val tMakeup = if (active) dbToGain(p.loudnessDb - boost * 0.50f) else 1f
-        val tWet = if (active && (p.space > 0f || p.crossfeed > 0f || p.room3d > 0f)) 1f else 0f
+        val tWet = if (active && !externalSpatialActive && (p.space > 0f || p.crossfeed > 0f || p.room3d > 0f)) 1f else 0f
 
         val glide = 1f - exp(-1f / (0.03f * sampleRate))
         val roomFeedback = 0.78f + 0.14f * p.space
@@ -303,19 +314,24 @@ class CinematicDsp(
             l *= gain * gMakeup * soundCheckGain
             r *= gain * gMakeup * soundCheckGain
 
-            // 9. True-Peak Limiter at -1.0 dBFS (0.891f) with smooth 1.2ms attack + soft clip
-            val peak = max(abs(l), abs(r))
-            val ceiling = 0.891f
-            val wanted = if (peak * limiterGain > ceiling) ceiling / max(peak, 1e-6f) else 1f
+            // 9. 4x Oversampled True-Peak Limiter at <= -1.0 dBTP (0.872f ceiling gives causal margin below 0.89125f = -1.0 dBTP)
+            val estPeakL = truePeakCubic4x(tpL2, tpL1, tpL0, l)
+            val estPeakR = truePeakCubic4x(tpR2, tpR1, tpR0, r)
+            tpL2 = tpL1; tpL1 = tpL0; tpL0 = l
+            tpR2 = tpR1; tpR1 = tpR0; tpR0 = r
+            val peak = max(estPeakL, estPeakR)
+            val ceiling = 0.872f
+            val wanted = if (peak > 1e-6f && peak * limiterGain > ceiling) ceiling / peak else 1f
             limiterGain = if (wanted < limiterGain) {
-                limAttack * limiterGain + (1f - limAttack) * wanted
+                // Fast brickwall clamp on overshoots so inter-sample peaks never breach -1.0 dBTP
+                min(wanted, limAttack * limiterGain + (1f - limAttack) * wanted)
             } else {
                 limRelease * limiterGain + (1f - limRelease) * wanted
             }
             l = softClip(l * limiterGain)
             r = softClip(r * limiterGain)
 
-            if (!active && gWet < 0.0005f && abs(gMakeup - 1f) < 0.0005f && gWidth < 0.0005f && gCross < 0.0005f && gClarity < 0.0005f && gRoom3d < 0.0005f) {
+            if (!active && !externalSpatialActive && gWet < 0.0005f && abs(gMakeup - 1f) < 0.0005f && gWidth < 0.0005f && gCross < 0.0005f && gClarity < 0.0005f && gRoom3d < 0.0005f) {
                 l = dryL
                 r = dryR
             }
@@ -325,11 +341,33 @@ class CinematicDsp(
         }
     }
 
+    /** Estimates 4x oversampled Catmull-Rom inter-sample true peak over 4 consecutive samples. */
+    private fun truePeakCubic4x(xm1: Float, x0: Float, x1: Float, x2: Float): Float {
+        var pk = max(abs(x0), abs(x1))
+        pk = max(pk, abs(x2))
+        for (sub in 1..3) {
+            val t = sub * 0.25f
+            val t2 = t * t
+            val t3 = t2 * t
+            val y = 0.5f * (
+                2f * x0 +
+                    (-xm1 + x1) * t +
+                    (2f * xm1 - 5f * x0 + 4f * x1 - x2) * t2 +
+                    (-xm1 + 3f * x0 - 3f * x1 + x2) * t3
+                )
+            val ay = abs(y)
+            if (ay > pk) pk = ay
+        }
+        return pk
+    }
+
     private fun softClip(x: Float): Float {
         val a = abs(x)
-        if (a <= 0.90f) return x
-        val over = (a - 0.90f) / 0.10f
-        val shaped = 0.90f + 0.10f * (over / (1f + over))
+        if (a <= 0.835f) return x
+        // Soft knee asymptotic to 0.875f (-1.16 dBTP)
+        val span = 0.040f
+        val over = (a - 0.835f) / span
+        val shaped = 0.835f + span * (over / (1f + over))
         return if (x < 0f) -shaped else shaped
     }
 

@@ -33,18 +33,35 @@ import java.io.IOException
 @UnstableApi
 class WatchPlaybackService : MediaSessionService() {
     private var session: MediaSession? = null
+    var player: ExoPlayer? = null
+        private set
 
     override fun onCreate() {
         super.onCreate()
-        val player = ExoPlayer.Builder(this)
+        currentInstance = this
+        val exo = ExoPlayer.Builder(this)
             .setMediaSourceFactory(DefaultMediaSourceFactory(this).setDataSourceFactory(TrackSourceFactory()))
             .setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build(), true)
             .setHandleAudioBecomingNoisy(true)
             .setWakeMode(C.WAKE_MODE_NETWORK)
-            // Watch speakers aren't for music: prompt for Bluetooth headphones instead.
-            .setSuppressPlaybackOnUnsuitableOutput(true)
             .build()
-        session = MediaSession.Builder(this, player)
+        player = exo
+
+        // Apply active audio output route (Watch speaker or Bluetooth)
+        runCatching {
+            val dev = com.example.musicapp.wear.audio.WatchAudioDeviceManager.get(this).activeDeviceInfo()
+            exo.setPreferredAudioDevice(dev)
+        }
+
+        exo.addListener(object : androidx.media3.common.Player.Listener {
+            override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
+                android.util.Log.e("WatchPlayback", "Player error: ${error.message}", error)
+            }
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                android.util.Log.d("WatchPlayback", "Playback state changed: $playbackState, isPlaying=${exo.isPlaying}")
+            }
+        })
+        session = MediaSession.Builder(this, exo)
             .setCallback(object : MediaSession.Callback {
                 override fun onAddMediaItems(
                     mediaSession: MediaSession,
@@ -60,7 +77,9 @@ class WatchPlaybackService : MediaSessionService() {
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = session
 
     override fun onDestroy() {
+        if (currentInstance == this) currentInstance = null
         session?.run { player.release(); release() }
+        player = null
         session = null
         super.onDestroy()
     }
@@ -104,6 +123,11 @@ class WatchPlaybackService : MediaSessionService() {
 
     companion object {
         private const val EXTRA_SONG = "song"
+        private var currentInstance: WatchPlaybackService? = null
+
+        fun setPreferredAudioDevice(device: android.media.AudioDeviceInfo?) {
+            runCatching { currentInstance?.player?.setPreferredAudioDevice(device) }
+        }
 
         fun toMediaItem(song: SongInfo): MediaItem {
             val uri = Uri.Builder().scheme("rivara").authority("track")

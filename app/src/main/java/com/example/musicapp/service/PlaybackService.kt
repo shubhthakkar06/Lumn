@@ -32,6 +32,10 @@ import com.example.musicapp.data.network.SongInfo
 import com.example.musicapp.data.playlist.PlaylistManager
 import com.example.musicapp.data.recommend.RecommendationEngine
 import com.example.musicapp.data.settings.SettingsManager
+import com.example.musicapp.data.stems.ModelDownloadState
+import com.example.musicapp.data.stems.StemConsentSettings
+import com.example.musicapp.data.stems.StemModelManager
+import com.example.musicapp.data.stems.StemSeparationScheduler
 import com.google.common.collect.ImmutableList
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
@@ -151,6 +155,19 @@ class PlaybackService : MediaLibraryService() {
         runCatching { exo.setPreferredAudioDevice(com.example.musicapp.ui.util.AudioDeviceManager.getInstance(this).preferredOutput()) }
 
         exo.addListener(playerListener)
+        exo.addAnalyticsListener(object : androidx.media3.exoplayer.analytics.AnalyticsListener {
+            override fun onAudioUnderrun(
+                eventTime: androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime,
+                bufferSize: Int,
+                bufferSizeMs: Long,
+                elapsedSinceLastFeedMs: Long
+            ) {
+                android.util.Log.w(
+                    "RivaraAudioUnderrun",
+                    "underrun bufferSize=$bufferSize bufferSizeMs=$bufferSizeMs elapsedSinceLastFeedMs=$elapsedSinceLastFeedMs"
+                )
+            }
+        })
 
         val sessionIntent = Intent(this, com.example.musicapp.MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
@@ -393,10 +410,12 @@ class PlaybackService : MediaLibraryService() {
                         future.setException(UnsupportedOperationException("No results for $voiceQuery"))
                         return@launch
                     }
-                    val radio = withContext(Dispatchers.IO) {
-                        runCatching { RecommendationEngine.getInstance(applicationContext).songRadio(top, 20) }
-                            .getOrDefault(listOf(top))
-                    }.ifEmpty { listOf(top) }
+                    val radio = if (com.example.musicapp.data.network.NetworkStatus.isOnline(applicationContext)) {
+                        withContext(Dispatchers.IO) {
+                            runCatching { RecommendationEngine.getInstance(applicationContext).songRadio(top, 20) }
+                                .getOrDefault(listOf(top))
+                        }.ifEmpty { listOf(top) }
+                    } else listOf(top)
                     shuffleEnabled = false
                     publishExtras()
                     refreshMediaButtonPreferences()
@@ -505,12 +524,30 @@ class PlaybackService : MediaLibraryService() {
             recordPlay(mediaItem)
             val song = mediaItem?.let(TrackMediaItems::toSong)
             com.example.musicapp.audio.SoundEngine.get(this@PlaybackService)
-                .onTrackChanged("${mediaItem?.mediaId.orEmpty()}|${song?.title.orEmpty()}|${song?.artist.orEmpty()}")
+                .onTrackChanged(
+                    trackKey = "${mediaItem?.mediaId.orEmpty()}|${song?.title.orEmpty()}|${song?.artist.orEmpty()}",
+                    trackId = mediaItem?.mediaId.orEmpty(),
+                    title = song?.title.orEmpty(),
+                    artist = song?.artist.orEmpty(),
+                    initialPosMs = player?.currentPosition?.coerceAtLeast(0L) ?: 0L
+                )
             maybeExtendWithAutoplay()
             followVideoMode(mediaItem)
             refreshMediaButtonPreferences()
             notifyQueueChanged()
             saveQueue()
+            syncAutoStemQueue()
+        }
+
+        override fun onPositionDiscontinuity(
+            oldPosition: Player.PositionInfo,
+            newPosition: Player.PositionInfo,
+            reason: Int
+        ) {
+            if (reason == Player.DISCONTINUITY_REASON_SEEK || reason == Player.DISCONTINUITY_REASON_SEEK_ADJUSTMENT) {
+                com.example.musicapp.audio.SoundEngine.get(this@PlaybackService)
+                    .onPlaybackSeek(newPosition.mediaItem?.mediaId.orEmpty(), newPosition.positionMs.coerceAtLeast(0L))
+            }
         }
 
         override fun onTimelineChanged(timeline: androidx.media3.common.Timeline, reason: Int) {
@@ -522,6 +559,7 @@ class PlaybackService : MediaLibraryService() {
                 maybeExtendWithAutoplay()
                 notifyQueueChanged()
                 saveQueue()
+                syncAutoStemQueue()
             }
         }
 
@@ -540,8 +578,31 @@ class PlaybackService : MediaLibraryService() {
         android.util.Log.w("PlaybackService", "Playback error on $id: ${error.errorCodeName}", error)
         val unavailable = generateSequence<Throwable>(error) { it.cause }.any { it is TrackUnavailableException }
 
+        val offline = !com.example.musicapp.data.network.NetworkStatus.isOnline(this)
+        if (unavailable || offline) {
+            // Never retry remote providers or skip blindly through un-downloaded songs when offline.
+            consecutiveFailures++
+            val title = item.mediaMetadata.title ?: "this song"
+            if (offline) {
+                val hasDownloadedNext = (p.currentMediaItemIndex + 1 until p.mediaItemCount).any { idx ->
+                    MusicDownloadManager.getInstance(this).isDownloaded(p.getMediaItemAt(idx).mediaId)
+                }
+                if (!hasDownloadedNext || consecutiveFailures >= 5) {
+                    toast("Offline: only downloaded songs can play.")
+                    consecutiveFailures = 0
+                    p.pause()
+                    return
+                }
+                toast("\"$title\" isn't downloaded. Skipping.")
+                p.seekToNextMediaItem()
+                p.prepare()
+                p.play()
+                return
+            }
+        }
+
         // 1. Fresh re-extraction on same provider (fixes transient 403/timeout on YouTube-only tracks).
-        if (!unavailable && refreshTried.add(id)) {
+        if (!unavailable && !offline && refreshTried.add(id)) {
             dataSourceFactory.refreshRequested += id
             runCatching { MediaCacheProvider.getSimpleCache(this).removeResource(id) }
             p.prepare()
@@ -550,7 +611,7 @@ class PlaybackService : MediaLibraryService() {
         }
 
         // 2. Alternate provider fallback (and drop any partially cached bytes).
-        if (!unavailable && fallbackTried.add(id)) {
+        if (!unavailable && !offline && fallbackTried.add(id)) {
             dataSourceFactory.fallbackRequested += id
             runCatching { MediaCacheProvider.getSimpleCache(this).removeResource(id) }
             p.prepare()
@@ -558,12 +619,11 @@ class PlaybackService : MediaLibraryService() {
             return
         }
 
-        // 2. Skip it.
+        // 3. Skip it.
         consecutiveFailures++
         val title = item.mediaMetadata.title ?: "this song"
-        val offline = SettingsManager.getInstance(this).offlineMode.value
         if (consecutiveFailures >= 5 || !p.hasNextMediaItem()) {
-            toast(if (offline) "Offline mode: only downloaded songs can play." else "Couldn't play \"$title\".")
+            toast(if (offline) "Offline: only downloaded songs can play." else "Couldn't play \"$title\".")
             consecutiveFailures = 0
             return
         }
@@ -732,8 +792,37 @@ class PlaybackService : MediaLibraryService() {
         scope.launch {
             dm.downloadedSongs.collect { list ->
                 session?.notifyChildrenChanged(MediaLibraryTree.DOWNLOADED, list.size, null)
+                syncAutoStemQueue()
             }
         }
+        scope.launch {
+            var lastBeta = SoundEngine.get(this@PlaybackService).settings.value.experimentalStageBetaEnabled
+            syncAutoStemQueue()
+            SoundEngine.get(this@PlaybackService).settings.collect { st ->
+                if (st.experimentalStageBetaEnabled != lastBeta) {
+                    lastBeta = st.experimentalStageBetaEnabled
+                    syncAutoStemQueue()
+                }
+            }
+        }
+        scope.launch {
+            StemConsentSettings.getInstance(this@PlaybackService).consentGranted.collect { granted ->
+                if (granted) syncAutoStemQueue()
+            }
+        }
+        scope.launch {
+            StemModelManager.getInstance(this@PlaybackService).state.collect { st ->
+                if (st is ModelDownloadState.Ready) syncAutoStemQueue()
+            }
+        }
+    }
+
+    private fun syncAutoStemQueue() {
+        val (songs, idx) = currentQueueSnapshot()
+        val current = songs.getOrNull(idx)
+        val upcoming = if (idx + 1 < songs.size) songs.subList(idx + 1, songs.size) else emptyList()
+        val beta = SoundEngine.get(this).settings.value.experimentalStageBetaEnabled
+        StemSeparationScheduler.updatePlaybackContext(this, beta, current, upcoming)
     }
 
     // ---------------------------------------------------------------- autoplay
@@ -741,7 +830,7 @@ class PlaybackService : MediaLibraryService() {
     private fun maybeExtendWithAutoplay() {
         val p = player ?: return
         val settings = SettingsManager.getInstance(this)
-        if (!settings.autoplay.value || settings.offlineMode.value) return
+        if (!settings.autoplay.value || !com.example.musicapp.data.network.NetworkStatus.isOnline(this)) return
         if (p.repeatMode != Player.REPEAT_MODE_OFF || p.mediaItemCount == 0) return
         // Seed queue immediately for single-track playback (e.g. from search or recents), or extend near end.
         if (p.mediaItemCount > 1 && p.currentMediaItemIndex < p.mediaItemCount - 2) return
@@ -768,6 +857,7 @@ class PlaybackService : MediaLibraryService() {
     private fun startTicker() {
         tickerJob = scope.launch {
             var sinceSave = 0L
+            var sinceStemNudge = 0L
             while (isActive) {
                 delay(100)
                 val p = player ?: continue
@@ -785,11 +875,19 @@ class PlaybackService : MediaLibraryService() {
                 } else if (p.volume != 1f && fadeMs == 0L) {
                     p.volume = 1f
                 }
-                if (p.isPlaying) listenedMs += 100
+                if (p.isPlaying) {
+                    listenedMs += 100
+                    SoundEngine.get(this@PlaybackService).updatePlaybackPosition(p.currentPosition.coerceAtLeast(0L))
+                }
                 sinceSave += 100
+                sinceStemNudge += 100
                 if (p.isPlaying && sinceSave >= 15_000) {
                     sinceSave = 0
                     saveQueue()
+                }
+                if (sinceStemNudge >= 60_000) {
+                    sinceStemNudge = 0
+                    StemSeparationScheduler.nudgeResume(this@PlaybackService)
                 }
             }
         }

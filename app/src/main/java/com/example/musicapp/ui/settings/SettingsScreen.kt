@@ -31,12 +31,18 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.musicapp.data.auth.UserManager
 import com.example.musicapp.data.settings.SettingsManager
+import com.example.musicapp.data.stems.StemConsentSettings
+import com.example.musicapp.data.stems.StemDiskCache
+import com.example.musicapp.audio.stems.ModelQualityTier
 import com.example.musicapp.theme.AppThemeHelper
 import com.example.musicapp.ui.auth.AuthDialog
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SettingsScreen(onBack: () -> Unit) {
+fun SettingsScreen(
+    onBack: () -> Unit,
+    onOpenDirectorDebug: () -> Unit = {}
+) {
     val context = LocalContext.current
     val settingsManager = remember { SettingsManager.getInstance(context) }
     val userManager = remember { UserManager.getInstance(context) }
@@ -62,12 +68,19 @@ fun SettingsScreen(onBack: () -> Unit) {
     var activeCategorySheet by remember { mutableStateOf<String?>(null) }
     var showLogoutConfirm by remember { mutableStateOf(false) }
     var showAuthDialog by remember { mutableStateOf(false) }
+    var showStemDirectorDialog by remember { mutableStateOf(false) }
+    val stemConsent = remember { StemConsentSettings.getInstance(context) }
+    val developerUnlocked by stemConsent.developerUnlocked.collectAsStateWithLifecycle()
+    var versionTapCount by remember { mutableIntStateOf(0) }
     var cacheSizeMb by remember {
         mutableStateOf(String.format("%.1f MB", settingsManager.getCacheSizeBytes() / (1024.0 * 1024.0)))
     }
 
     if (showAuthDialog) {
         AuthDialog(onDismiss = { showAuthDialog = false })
+    }
+    if (showStemDirectorDialog) {
+        StemSeparationSettingsDialog(onDismiss = { showStemDirectorDialog = false })
     }
 
     Box(
@@ -302,6 +315,24 @@ fun SettingsScreen(onBack: () -> Unit) {
                     subtitle = "Streaming: ${com.example.musicapp.data.provider.StreamQuality.fromLabel(streamingQuality).displayLabel} • Download: ${com.example.musicapp.data.provider.StreamQuality.fromLabel(downloadQuality).displayLabel}",
                     onClick = { activeCategorySheet = "Quality" }
                 )
+                SettingRow(
+                    icon = Icons.Default.SurroundSound,
+                    title = "3D Audio (Beta)",
+                    subtitle = if (com.example.musicapp.data.stems.StemModelManager.getInstance(context).isBundledModeActive()) {
+                        "Automatic 3D stage • Model: bundled"
+                    } else {
+                        "Automatic 3D stage for offline/local tracks"
+                    },
+                    onClick = { activeCategorySheet = "StageDirector" }
+                )
+                if (developerUnlocked) {
+                    SettingRow(
+                        icon = Icons.Default.Build,
+                        title = "Developer Options",
+                        subtitle = "Model downloads, tiers, benchmark, cache & A/B CSV logs",
+                        onClick = { activeCategorySheet = "Developer" }
+                    )
+                }
 
                 Spacer(modifier = Modifier.height(36.dp))
 
@@ -322,6 +353,31 @@ fun SettingsScreen(onBack: () -> Unit) {
                         style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold)
                     )
                 }
+
+                Spacer(modifier = Modifier.height(24.dp))
+                Text(
+                    text = "Rivara v${com.example.musicapp.BuildConfig.VERSION_NAME}",
+                    color = Color(0xFF64748B),
+                    fontSize = 12.sp,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            if (developerUnlocked) {
+                                Toast.makeText(context, "Developer Options already unlocked", Toast.LENGTH_SHORT).show()
+                            } else {
+                                versionTapCount++
+                                if (versionTapCount >= 7) {
+                                    stemConsent.unlockDeveloperOptions()
+                                    versionTapCount = 0
+                                    Toast.makeText(context, "Developer Options unlocked", Toast.LENGTH_SHORT).show()
+                                } else if (versionTapCount >= 4) {
+                                    Toast.makeText(context, "${7 - versionTapCount} taps to Developer Options", Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                        }
+                        .padding(vertical = 10.dp)
+                )
             }
         }
 
@@ -471,6 +527,104 @@ fun SettingsScreen(onBack: () -> Unit) {
                                 colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF00F59B), contentColor = Color(0xFF0A0E14))
                             ) {
                                 Text("Clear cache", fontWeight = FontWeight.Bold)
+                            }
+                        }
+                        "StageDirector" -> {
+                            val soundEngine = remember { com.example.musicapp.audio.SoundEngine.get(context) }
+                            val soundCfg by soundEngine.settings.collectAsStateWithLifecycle()
+                            val modelManager = remember { com.example.musicapp.data.stems.StemModelManager.getInstance(context) }
+                            val isBundled = remember { modelManager.isBundledModeActive() }
+
+                            Text("3D Audio (Beta)", style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold), color = Color.White)
+                            Spacer(modifier = Modifier.height(8.dp))
+                            SwitchRow("Enable automatic 3D audio", soundCfg.experimentalStageBetaEnabled) { enabled ->
+                                if (enabled && !isBundled) {
+                                    stemConsent.grantConsent()
+                                }
+                                soundEngine.tweak {
+                                    it.copy(
+                                        experimentalStageBetaEnabled = enabled,
+                                        spatialMode = if (enabled && it.spatialMode == com.example.musicapp.audio.director.SpatialMode.OFF) {
+                                            com.example.musicapp.audio.director.SpatialMode.FULL
+                                        } else if (!enabled) {
+                                            com.example.musicapp.audio.director.SpatialMode.OFF
+                                        } else it.spatialMode
+                                    )
+                                }
+                            }
+                            if (soundCfg.experimentalStageBetaEnabled && soundCfg.spatialMode != com.example.musicapp.audio.director.SpatialMode.OFF) {
+                                OutlinedButton(
+                                    onClick = { soundEngine.tweak { it.copy(spatialMode = com.example.musicapp.audio.director.SpatialMode.OFF) } },
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text("Bypass 3D Stage Now", color = Color(0xFFF59E0B), fontWeight = FontWeight.Bold)
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Text(
+                                if (isBundled) {
+                                    "Model: bundled. Downloaded/local tracks automatically prepare 3D stems in the background and crossfade cleanly."
+                                } else {
+                                    "Downloaded and local tracks automatically prepare 3D stems in the background (Wi-Fi only model download) and crossfade cleanly."
+                                },
+                                color = Color(0xFF94A3B8),
+                                fontSize = 12.sp
+                            )
+                        }
+                        "Developer" -> {
+                            val stemModelManager = remember { com.example.musicapp.data.stems.StemModelManager.getInstance(context) }
+                            val isBundledMode = remember { stemModelManager.isBundledModeActive() }
+                            val consentGranted by stemConsent.consentGranted.collectAsStateWithLifecycle()
+                            val wifiOnly by stemConsent.wifiOnly.collectAsStateWithLifecycle()
+                            val requireCharging by stemConsent.requireCharging.collectAsStateWithLifecycle()
+                            val qualityTier by stemConsent.qualityTier.collectAsStateWithLifecycle()
+                            val stemCacheBytes = remember(consentGranted) { StemDiskCache.getInstance(context).totalBytes() / (1024 * 1024) }
+
+                            Text("Developer Options", style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold), color = Color.White)
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Text(
+                                if (isBundledMode) "Model: bundled • Stem Cache: ${stemCacheBytes} MB" else "${qualityTier.label} • Stem Cache: ${stemCacheBytes} MB",
+                                color = Color(0xFF94A3B8),
+                                fontSize = 12.sp
+                            )
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Button(
+                                onClick = {
+                                    activeCategorySheet = null
+                                    showStemDirectorDialog = true
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1E293B), contentColor = Color.White)
+                            ) {
+                                Text("3D Stems, Model, Benchmark & Cache", fontWeight = FontWeight.SemiBold)
+                            }
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Button(
+                                onClick = {
+                                    activeCategorySheet = null
+                                    onOpenDirectorDebug()
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF00F59B), contentColor = Color.Black)
+                            ) {
+                                Text("Open M2 A/B Harness & CSV Logs", fontWeight = FontWeight.Bold)
+                            }
+                            Spacer(modifier = Modifier.height(10.dp))
+                            SwitchRow("Enable offline separation consent", consentGranted) { enabled ->
+                                if (enabled) stemConsent.grantConsent() else stemConsent.optOutAndPurge()
+                            }
+                            SwitchRow("Download model on Wi-Fi only", wifiOnly) { stemConsent.setWifiOnly(it) }
+                            SwitchRow("Separate while charging only", requireCharging) { stemConsent.setRequireCharging(it) }
+                            Spacer(modifier = Modifier.height(8.dp))
+                            TextButton(
+                                onClick = {
+                                    stemConsent.lockDeveloperOptions()
+                                    activeCategorySheet = null
+                                    Toast.makeText(context, "Developer Options hidden", Toast.LENGTH_SHORT).show()
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text("Hide Developer Options", color = Color(0xFF94A3B8), fontSize = 12.sp)
                             }
                         }
                         "Quality" -> {
