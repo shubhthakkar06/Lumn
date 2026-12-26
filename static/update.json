@@ -1,7 +1,7 @@
 {
-  "versionName": "3.1.3",
-  "versionCode": 57,
-  "minimumVersionCode": 57,
-  "apkUrl": "https://github.com/shubhthakkar06/Lumn/releases/download/v3.1.3/Lumn.apk",
-  "releaseNotes": "Rivara 3.1.3: Restored compact MiniPlayer bar, added Wavy / Wave Code seekbar switcher in the main player, removed 3D Beta stem bloat (back to ~8 MB APK), and kept the 6 focused sound modes (Lossless Master, Cinematic 3D, Concert Hall, Deep Bass, Studio Direct, Custom)."
+  "versionName": "3.1.2",
+  "versionCode": 56,
+  "minimumVersionCode": 56,
+  "apkUrl": "https://github.com/shubhthakkar06/Lumn/releases/download/v3.1.2/Lumn.apk",
+  "releaseNotes": "Rivara 3.1.2: Seamless dark animated launch without white splash flash, sub-2s search with global artists & movie albums, faster streaming & parallel downloads, offline playlist guard, auto-download in downloaded playlists, song-barcode scrubber, and upgraded Android Auto Library hub."
 }
