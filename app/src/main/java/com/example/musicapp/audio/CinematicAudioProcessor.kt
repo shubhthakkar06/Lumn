@@ -65,7 +65,7 @@ class CinematicAudioProcessor(
     private val stemChunkMap = LinkedHashMap<StemRole, FloatArray>()
 
     @Volatile private var params: DspParams = DspParams.BYPASS
-    @Volatile private var spatialMode: SpatialMode = SpatialMode.SUBTLE
+    @Volatile private var spatialMode: SpatialMode = SpatialMode.OFF
     @Volatile private var spatialRenderMode: SpatialRenderMode = SpatialRenderMode.MIX_PRESERVING_DELTA
     @Volatile private var spatialIntensity: Float = 1.0f
     @Volatile private var comfortCap: Boolean = true
@@ -176,18 +176,25 @@ class CinematicAudioProcessor(
         engine.setParams(params)
         dsp = engine
 
-        val bin = binaural?.takeIf { it.sampleRate == sampleRate }
-            ?: BinauralStreamAdapter(sampleRate, BundledResourceHrtfProvider, hrtfPackId)
-        bin.renderer.mode = spatialMode
-        bin.renderer.renderMode = spatialRenderMode
-        bin.renderer.intensity = spatialIntensity
-        bin.renderer.comfortCap = comfortCap
-        bin.renderer.updateHrtfConfig(hrtfPackId, hrtfConditioning)
+        val bin = if (spatialMode != SpatialMode.OFF) {
+            (binaural?.takeIf { it.sampleRate == sampleRate }
+                ?: BinauralStreamAdapter(sampleRate, BundledResourceHrtfProvider, hrtfPackId)).also { b ->
+                b.renderer.mode = spatialMode
+                b.renderer.renderMode = spatialRenderMode
+                b.renderer.intensity = spatialIntensity
+                b.renderer.comfortCap = comfortCap
+                b.renderer.updateHrtfConfig(hrtfPackId, hrtfConditioning)
+            }
+        } else {
+            null
+        }
         binaural = bin
 
-        val blockLatencyMs = (BinauralStreamAdapter::class.java.let {
+        val blockLatencyMs = if (bin != null) {
             (com.example.musicapp.audio.hrtf.StageBinauralRenderer.BLOCK * 1000f) / sampleRate
-        })
+        } else {
+            0f
+        }
         onFormatChanged?.invoke(
             AudioSignalInfo(
                 sampleRateHz = sampleRate,

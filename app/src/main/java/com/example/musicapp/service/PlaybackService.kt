@@ -821,8 +821,7 @@ class PlaybackService : MediaLibraryService() {
         val (songs, idx) = currentQueueSnapshot()
         val current = songs.getOrNull(idx)
         val upcoming = if (idx + 1 < songs.size) songs.subList(idx + 1, songs.size) else emptyList()
-        val beta = SoundEngine.get(this).settings.value.experimentalStageBetaEnabled
-        StemSeparationScheduler.updatePlaybackContext(this, beta, current, upcoming)
+        StemSeparationScheduler.updatePlaybackContext(this, false, current, upcoming)
     }
 
     // ---------------------------------------------------------------- autoplay

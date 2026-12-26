@@ -69,12 +69,27 @@ class CinematicDspTest {
     }
 
     @Test
-    fun spatial3dAdaptsUniquelyPerSongCapsVocalSpeedAndBoostsPeakBeats() {
+    fun soundModesMatchSixPresetsAndRoomStageAdaptsSafely() {
+        assertEquals(
+            listOf(
+                SoundMode.LOSSLESS_MASTER,
+                SoundMode.CINEMATIC,
+                SoundMode.CONCERT,
+                SoundMode.DEEP_BASS,
+                SoundMode.STUDIO,
+                SoundMode.CUSTOM
+            ),
+            SoundMode.entries.toList()
+        )
         fun runSong(seed: String): List<SpatialStageSnapshot> {
             val snaps = mutableListOf<SpatialStageSnapshot>()
             val dsp = CinematicDsp(48000) { snaps.add(it) }
             dsp.setTrackSeed(seed)
-            dsp.setParams(SoundSettings.preset(SoundMode.SPATIAL_3D).effective(OutputKind.HEADPHONES))
+            dsp.setParams(
+                SoundSettings.preset(SoundMode.CINEMATIC)
+                    .copy(room3d = 0.78f)
+                    .effective(OutputKind.HEADPHONES)
+            )
 
             // 2.0s calm verse followed by 1.5s energetic peak chorus with punchy beat transients
             val frames = 48000 * 3 + 24000

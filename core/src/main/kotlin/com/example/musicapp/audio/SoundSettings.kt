@@ -16,12 +16,9 @@ enum class OutputKind(val label: String) {
 
 enum class SoundMode(val label: String, val blurb: String) {
     LOSSLESS_MASTER("Lossless Master", "32-bit float studio curve, Sound Check leveling & micro-detail air"),
-    SPATIAL_3D("3D Live Room", "Song-adaptive 3D stage (left/right/top/bottom), gentle pacing & dynamic beat peaks"),
-    SPATIAL_AUDIO("Spatial Audio", "Apple-style out-of-head binaural soundstage with warm sub-bass"),
     CINEMATIC("Cinematic 3D", "Wide, out-of-head sound with a real room around it"),
     CONCERT("Concert Hall", "Big hall ambience, like hearing it live"),
     DEEP_BASS("Deep Bass", "Heavy, tight sub-bass without muddying vocals"),
-    VOCAL("Vocal Focus", "Voices forward and clear, gentle ambience"),
     STUDIO("Studio Direct", "Bit-transparent: zero EQ or DSP processing"),
     CUSTOM("Custom", "Your own mastering sliders")
 }
@@ -80,16 +77,6 @@ data class SoundSettings(
                 width = 0.2f, space = 0.0f, surround = 0.35f, punch = 0.15f,
                 loudnessDb = 0f, clarity = 0.35f, room3d = 0f, soundCheck = true, adaptive = true
             )
-            SoundMode.SPATIAL_3D -> SoundSettings(
-                mode = mode, bassDb = 2.8f, trebleDb = 2.2f, presenceDb = 1.2f,
-                width = 0.55f, space = 0.32f, surround = 0.72f, punch = 0.35f,
-                loudnessDb = 0.6f, clarity = 0.42f, room3d = 0.78f, soundCheck = true, adaptive = true
-            )
-            SoundMode.SPATIAL_AUDIO -> SoundSettings(
-                mode = mode, bassDb = 3.2f, trebleDb = 2.2f, presenceDb = 1.2f,
-                width = 0.65f, space = 0.35f, surround = 0.85f, punch = 0.35f,
-                loudnessDb = 0.8f, clarity = 0.4f, room3d = 0.30f, soundCheck = true, adaptive = true
-            )
             SoundMode.CINEMATIC -> SoundSettings(
                 mode = mode, bassDb = 4f, trebleDb = 2.5f, presenceDb = 1f,
                 width = 0.45f, space = 0.4f, surround = 0.65f, punch = 0.45f,
@@ -104,11 +91,6 @@ data class SoundSettings(
                 mode = mode, bassDb = 8f, trebleDb = 1.5f, presenceDb = 0f,
                 width = 0.25f, space = 0.15f, surround = 0.4f, punch = 0.6f,
                 loudnessDb = 1f, clarity = 0.25f, room3d = 0f, soundCheck = true, adaptive = true
-            )
-            SoundMode.VOCAL -> SoundSettings(
-                mode = mode, bassDb = -1f, trebleDb = 2f, presenceDb = 4f,
-                width = 0.1f, space = 0.12f, surround = 0.35f, punch = 0.35f,
-                loudnessDb = 1f, clarity = 0.4f, room3d = 0f, soundCheck = true, adaptive = true
             )
             SoundMode.STUDIO -> SoundSettings(
                 mode = mode, bassDb = 0f, trebleDb = 0f, presenceDb = 0f,

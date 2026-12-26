@@ -42,6 +42,14 @@ class SettingsManager private constructor(private val context: Context) {
     private val _pushNotifications = MutableStateFlow(prefs.getBoolean(KEY_PUSH_NOTIF, true))
     val pushNotifications: StateFlow<Boolean> = _pushNotifications.asStateFlow()
 
+    private val _useBarcodeSeekbar = MutableStateFlow(prefs.getBoolean(KEY_BARCODE_SEEKBAR, false))
+    val useBarcodeSeekbar: StateFlow<Boolean> = _useBarcodeSeekbar.asStateFlow()
+
+    fun setUseBarcodeSeekbar(enabled: Boolean) {
+        _useBarcodeSeekbar.value = enabled
+        prefs.edit().putBoolean(KEY_BARCODE_SEEKBAR, enabled).apply()
+    }
+
     private val _discoveryLevel = MutableStateFlow(prefs.getInt(KEY_DISCOVERY, 50))
     /** 0 = recommend what I already like, 100 = surprise me with new music. */
     val discoveryLevel: StateFlow<Int> = _discoveryLevel.asStateFlow()
@@ -155,6 +163,7 @@ class SettingsManager private constructor(private val context: Context) {
         private const val KEY_PUSH_NOTIF = "key_push_notif"
         private const val KEY_THEME = "key_app_theme"
         private const val KEY_DISCOVERY = "discovery_level"
+        private const val KEY_BARCODE_SEEKBAR = "key_barcode_seekbar"
 
         @Volatile
         private var instance: SettingsManager? = null

@@ -44,8 +44,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.*
-import androidx.compose.material.icons.outlined.ThumbDown
-import androidx.compose.material.icons.outlined.ThumbUp
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -115,11 +113,7 @@ fun FullScreenPlayerSheet(
     var isLyricsExpanded by remember { mutableStateOf(false) }
     val soundOutput by viewModel.soundOutput.collectAsStateWithLifecycle()
     val soundSettings by viewModel.soundSettings.collectAsStateWithLifecycle()
-    val spatialStage by viewModel.spatialStage.collectAsStateWithLifecycle()
-    val stemStatuses by viewModel.stemJobStatuses.collectAsStateWithLifecycle()
-    val modelDownloadState by viewModel.modelDownloadState.collectAsStateWithLifecycle()
-    val bundledError by viewModel.bundledModelError.collectAsStateWithLifecycle()
-    var lastThumbRating by remember(song.videoId) { mutableStateOf<String?>(null) }
+    val useBarcodeSeekbar by settingsManager.useBarcodeSeekbar.collectAsStateWithLifecycle()
 
     // Dynamic gradient extracted from artwork
     val gradientColors = rememberDynamicGradient(song.albumArtUrl)
@@ -597,7 +591,10 @@ fun FullScreenPlayerSheet(
             // Seekbar Slider & Timestamps hoisted to avoid root recomposition
             PlayerProgressBarSection(
                 viewModel = viewModel,
+                songId = song.videoId,
                 totalDuration = totalDuration,
+                useBarcode = useBarcodeSeekbar,
+                onSelectBarcode = { settingsManager.setUseBarcodeSeekbar(it) },
                 activeColor = themeAccent
             )
 
@@ -662,109 +659,6 @@ fun FullScreenPlayerSheet(
                         tint = if (isRepeat) Color(0xFF00F59B) else Color(0xFFA0A0A0),
                         modifier = Modifier.size(28.dp)
                     )
-                }
-            }
-
-            if (soundSettings.experimentalStageBetaEnabled && soundSettings.mode != com.example.musicapp.audio.SoundMode.STUDIO) {
-                Spacer(modifier = Modifier.height(10.dp))
-                val isBypassed = soundSettings.spatialMode == com.example.musicapp.audio.director.SpatialMode.OFF
-                val job = stemStatuses[song.videoId]
-                val hasLocal = downloadStatus is DownloadStatus.Downloaded ||
-                    song.audioStreamUrl?.startsWith("file://") == true ||
-                    song.audioStreamUrl?.startsWith("content://") == true
-                val modState = modelDownloadState
-                val (statusLabel, statusTint) = when {
-                    modState is com.example.musicapp.data.stems.ModelDownloadState.Failed ->
-                        "3D unavailable: ${modState.message}" to Color(0xFFFF6B81)
-                    !bundledError.isNullOrBlank() && modState is com.example.musicapp.data.stems.ModelDownloadState.NeedsConsent ->
-                        "3D unavailable: $bundledError" to Color(0xFFFF6B81)
-                    modState is com.example.musicapp.data.stems.ModelDownloadState.NeedsConsent ->
-                        "3D unavailable: consent needed in Settings" to Color(0xFFF59E0B)
-                    spatialStage.usingCachedStems || job is com.example.musicapp.data.stems.SeparationJobStatus.Ready ->
-                        "3D ready" to if (isBypassed) Color(0xFFF59E0B) else Color(0xFF00F59B)
-                    job is com.example.musicapp.data.stems.SeparationJobStatus.Unsupported ->
-                        "3D unavailable: ${job.reason}" to Color(0xFF94A3B8)
-                    job is com.example.musicapp.data.stems.SeparationJobStatus.Failed ->
-                        "3D unavailable: ${job.reason}" to Color(0xFFF59E0B)
-                    job is com.example.musicapp.data.stems.SeparationJobStatus.Queued ||
-                        job is com.example.musicapp.data.stems.SeparationJobStatus.DownloadingModel ||
-                        job is com.example.musicapp.data.stems.SeparationJobStatus.Separating ||
-                        modState is com.example.musicapp.data.stems.ModelDownloadState.Downloading ||
-                        modState is com.example.musicapp.data.stems.ModelDownloadState.Verifying ->
-                        "3D preparing..." to Color(0xFF38BDF8)
-                    !hasLocal ->
-                        "3D unavailable: download song for 3D" to Color(0xFF94A3B8)
-                    else ->
-                        "3D preparing..." to Color(0xFF38BDF8)
-                }
-
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(Color(0x22FFFFFF))
-                        .padding(horizontal = 12.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text(
-                        text = statusLabel,
-                        color = statusTint,
-                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(if (isBypassed) Color(0x33F59E0B) else Color(0x2600F59B))
-                            .border(
-                                1.dp,
-                                if (isBypassed) Color(0x99F59E0B) else Color(0x6600F59B),
-                                RoundedCornerShape(10.dp)
-                            )
-                            .clickable { viewModel.toggleSpatialBypass() }
-                            .padding(horizontal = 10.dp, vertical = 5.dp)
-                    ) {
-                        Text(
-                            text = if (isBypassed) "Bypassed" else "Bypass",
-                            color = if (isBypassed) Color(0xFFFBBF24) else Color.White,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                    IconButton(
-                        onClick = {
-                            viewModel.logStageFeedback(song, isThumbsUp = true)
-                            lastThumbRating = "great"
-                            Toast.makeText(context, "Logged 3D feedback 👍", Toast.LENGTH_SHORT).show()
-                        },
-                        modifier = Modifier.size(32.dp)
-                    ) {
-                        Icon(
-                            imageVector = if (lastThumbRating == "great") Icons.Filled.ThumbUp else Icons.Outlined.ThumbUp,
-                            contentDescription = "Thumbs up 3D stage",
-                            tint = if (lastThumbRating == "great") Color(0xFF00F59B) else Color.White,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-                    IconButton(
-                        onClick = {
-                            viewModel.logStageFeedback(song, isThumbsUp = false)
-                            lastThumbRating = "hurt"
-                            Toast.makeText(context, "Logged 3D feedback 👎", Toast.LENGTH_SHORT).show()
-                        },
-                        modifier = Modifier.size(32.dp)
-                    ) {
-                        Icon(
-                            imageVector = if (lastThumbRating == "hurt") Icons.Filled.ThumbDown else Icons.Outlined.ThumbDown,
-                            contentDescription = "Thumbs down 3D stage",
-                            tint = if (lastThumbRating == "hurt") Color(0xFFFF6B81) else Color.White,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
                 }
             }
 
@@ -1262,7 +1156,10 @@ fun FullScreenPlayerSheet(
                     // Seekbar in lyrics screen hoisted
                     PlayerProgressBarSection(
                         viewModel = viewModel,
+                        songId = song.videoId,
                         totalDuration = totalDuration,
+                        useBarcode = useBarcodeSeekbar,
+                        onSelectBarcode = { settingsManager.setUseBarcodeSeekbar(it) },
                         activeColor = themeAccent
                     )
 
@@ -1370,19 +1267,79 @@ private fun formatMs(ms: Long): String {
 @Composable
 fun PlayerProgressBarSection(
     viewModel: MainScreenViewModel,
+    songId: String,
     totalDuration: Long,
+    useBarcode: Boolean,
+    onSelectBarcode: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
     activeColor: Color = Color(0xFFB565F5)
 ) {
     val currentPosition by viewModel.currentPosition.collectAsStateWithLifecycle()
     val isPlaying by viewModel.isPlaying.collectAsStateWithLifecycle()
 
-    WavyPlayerSlider(
-        currentPositionMs = currentPosition,
-        totalDurationMs = totalDuration,
-        isPlaying = isPlaying,
-        onSeek = { targetMs -> viewModel.seekTo(targetMs) },
-        modifier = modifier,
-        activeColor = activeColor
-    )
+    Column(modifier = modifier.fillMaxWidth()) {
+        if (useBarcode) {
+            SongBarcodeSlider(
+                songId = songId,
+                currentPositionMs = currentPosition,
+                totalDurationMs = totalDuration,
+                onSeek = { targetMs -> viewModel.seekTo(targetMs) },
+                activeColor = activeColor,
+                compact = false
+            )
+        } else {
+            WavyPlayerSlider(
+                currentPositionMs = currentPosition,
+                totalDurationMs = totalDuration,
+                isPlaying = isPlaying,
+                onSeek = { targetMs -> viewModel.seekTo(targetMs) },
+                activeColor = activeColor
+            )
+        }
+
+        Spacer(modifier = Modifier.height(4.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.End
+        ) {
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(Color(0x26FFFFFF))
+                    .border(1.dp, Color(0x2AFFFFFF), RoundedCornerShape(14.dp))
+                    .padding(horizontal = 4.dp, vertical = 3.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(if (!useBarcode) activeColor.copy(alpha = 0.9f) else Color.Transparent)
+                        .clickable { onSelectBarcode(false) }
+                        .padding(horizontal = 8.dp, vertical = 2.dp)
+                ) {
+                    Text(
+                        text = "Wavy",
+                        fontSize = 10.sp,
+                        fontWeight = if (!useBarcode) FontWeight.Bold else FontWeight.Medium,
+                        color = if (!useBarcode) Color.Black else Color(0xCCFFFFFF)
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(if (useBarcode) activeColor.copy(alpha = 0.9f) else Color.Transparent)
+                        .clickable { onSelectBarcode(true) }
+                        .padding(horizontal = 8.dp, vertical = 2.dp)
+                ) {
+                    Text(
+                        text = "Wave Code",
+                        fontSize = 10.sp,
+                        fontWeight = if (useBarcode) FontWeight.Bold else FontWeight.Medium,
+                        color = if (useBarcode) Color.Black else Color(0xCCFFFFFF)
+                    )
+                }
+            }
+        }
+    }
 }

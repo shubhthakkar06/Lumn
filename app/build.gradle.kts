@@ -14,8 +14,8 @@ android {
         applicationId = "com.example.musicapp"
         minSdk = 24
         targetSdk = 36
-        versionCode = 56
-        versionName = "3.1.2"
+        versionCode = 57
+        versionName = "3.1.3"
         buildConfigField("boolean", "BUNDLED_MODEL", "false")
     }
 
@@ -91,6 +91,7 @@ android {
     packaging {
       resources {
         excludes += "/META-INF/{AL2.0,LGPL2.1}"
+        excludes += "/hrtf/**"
       }
     }
 
@@ -173,9 +174,6 @@ dependencies {
 
   // Background downloads that survive the app closing
   implementation("androidx.work:work-runtime-ktx:2.10.1")
-
-  // On-device neural stem separation (HT-Demucs ONNX Runtime + XNNPACK/NNAPI)
-  implementation("com.microsoft.onnxruntime:onnxruntime-android:1.20.0")
 
   // Coil
   implementation("androidx.exifinterface:exifinterface:1.3.7")

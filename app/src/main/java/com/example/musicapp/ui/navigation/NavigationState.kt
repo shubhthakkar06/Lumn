@@ -72,9 +72,6 @@ sealed interface Screen {
 
     @Serializable
     data object SoundCapsule : Screen
-
-    @Serializable
-    data object StageDirectorDebug : Screen
 }
 
 /**

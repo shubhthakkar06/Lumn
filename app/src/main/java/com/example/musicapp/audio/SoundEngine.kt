@@ -68,15 +68,6 @@ class SoundEngine private constructor(private val context: Context) {
     init {
         // The device picker knows the real media route (including a device the user pinned).
         AudioDeviceManager.getInstance(context).onRouteChanged = { refreshOutput() }
-        // Listen for background HT-Demucs jobs completing while a track is actively streaming stereo.
-        ioScope.launch {
-            StemSeparationScheduler.statuses.collect { map ->
-                val tid = activeTrackId
-                if (tid.isNotEmpty() && tid != loadedStemTrackId && map[tid] is SeparationJobStatus.Ready) {
-                    scheduleLoadStemsForTrack(tid, activeTitle, activeArtist, activePositionMs, midTrack = true)
-                }
-            }
-        }
     }
 
     fun newProcessor(): CinematicAudioProcessor = CinematicAudioProcessor(
@@ -125,13 +116,7 @@ class SoundEngine private constructor(private val context: Context) {
             loadedStemTrackId = ""
         }
         processor?.setTrackKey(trackKey, trackId, initialPosMs)
-        if (trackId.isNotEmpty()) {
-            if (loadedStemTrackId != trackId) {
-                scheduleLoadStemsForTrack(trackId, title, artist, initialPosMs, midTrack = false)
-            }
-        } else {
-            processor?.detachStemSession()
-        }
+        processor?.detachStemSession()
     }
 
     fun updatePlaybackPosition(posMs: Long) {
@@ -247,9 +232,8 @@ class SoundEngine private constructor(private val context: Context) {
                 } else "Wired/direct + 5.8 ms FFT"
             OutputKind.SPEAKER -> "Device speaker + 5.8 ms FFT"
         }
-        val effMode = if (st.experimentalStageBetaEnabled) st.spatialMode else com.example.musicapp.audio.director.SpatialMode.OFF
         processor?.setSpatialConfig(
-            mode = effMode,
+            mode = com.example.musicapp.audio.director.SpatialMode.OFF,
             intensity = st.spatialIntensity,
             comfort = st.comfortCap,
             packId = st.hrtfPackId,
@@ -263,21 +247,21 @@ class SoundEngine private constructor(private val context: Context) {
     }
 
     private fun load(): SoundSettings {
-        val stored = prefs.getString(KEY, null)
-            ?.let { runCatching { json.decodeFromString(SoundSettings.serializer(), it) }.getOrNull() }
-        if (stored != null) return stored
-        val base = SoundSettings.preset(SoundMode.LOSSLESS_MASTER)
-        return if (com.example.musicapp.BuildConfig.BUNDLED_MODEL) {
-            base.copy(
-                experimentalStageBetaEnabled = true,
-                spatialMode = com.example.musicapp.audio.director.SpatialMode.FULL,
-                spatialIntensity = 1.0f,
-                comfortCap = true,
-                hrtfPackId = com.example.musicapp.audio.hrtf.BundledResourceHrtfProvider.PACK_MIT_KEMAR
-            )
-        } else {
-            base
+        val raw = prefs.getString(KEY, null)
+        val stored = raw?.let {
+            val normalized = it
+                .replace("\"SPATIAL_3D\"", "\"LOSSLESS_MASTER\"")
+                .replace("\"SPATIAL_AUDIO\"", "\"LOSSLESS_MASTER\"")
+                .replace("\"VOCAL\"", "\"LOSSLESS_MASTER\"")
+            runCatching { json.decodeFromString(SoundSettings.serializer(), normalized) }.getOrNull()
         }
+        if (stored != null) {
+            return stored.copy(
+                experimentalStageBetaEnabled = false,
+                spatialMode = com.example.musicapp.audio.director.SpatialMode.OFF
+            )
+        }
+        return SoundSettings.preset(SoundMode.LOSSLESS_MASTER)
     }
 
     private fun detectOutput(): Output {
