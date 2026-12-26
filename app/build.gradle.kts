@@ -14,8 +14,8 @@ android {
         applicationId = "com.example.musicapp"
         minSdk = 24
         targetSdk = 36
-        versionCode = 57
-        versionName = "3.1.3"
+        versionCode = 58
+        versionName = "3.1.4"
         buildConfigField("boolean", "BUNDLED_MODEL", "false")
     }
 
@@ -98,6 +98,21 @@ android {
     testOptions {
         unitTests {
             isIncludeAndroidResources = true
+            all {
+                val depDir = layout.buildDirectory.dir("robolectric-deps").get().asFile
+                val depsConfig = project.configurations.getByName("robolectricDeps")
+                it.doFirst {
+                    depDir.mkdirs()
+                    depsConfig.resolve().forEach { jar ->
+                        val dst = File(depDir, jar.name)
+                        if (!dst.exists() || dst.length() != jar.length()) {
+                            jar.copyTo(dst, overwrite = true)
+                        }
+                    }
+                }
+                it.systemProperty("robolectric.offline", "true")
+                it.systemProperty("robolectric.dependency.dir", depDir.absolutePath)
+            }
         }
         managedDevices {
             localDevices {
@@ -115,7 +130,15 @@ kotlin {
     jvmToolchain(17)
 }
 
+val robolectricDeps by configurations.creating
+
 dependencies {
+  robolectricDeps("org.robolectric:android-all-instrumented:14-robolectric-10818077-i7") {
+    isTransitive = false
+  }
+  robolectricDeps("org.robolectric:android-all-instrumented:15-robolectric-12650502-i7") {
+    isTransitive = false
+  }
   implementation(project(":core"))
 
   val composeBom = platform(libs.androidx.compose.bom)
