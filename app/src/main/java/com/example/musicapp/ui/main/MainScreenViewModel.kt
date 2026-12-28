@@ -91,11 +91,6 @@ class MainScreenViewModel(private val dataRepository: DataRepository, private va
     val soundSettings: StateFlow<com.example.musicapp.audio.SoundSettings> = soundEngine.settings
     val soundOutput: StateFlow<com.example.musicapp.audio.SoundEngine.Output> = soundEngine.output
     val audioSignalInfo: StateFlow<com.example.musicapp.audio.AudioSignalInfo> = soundEngine.signalInfo
-    val spatialStage: StateFlow<com.example.musicapp.audio.SpatialStageSnapshot> = soundEngine.spatialStage
-    val stemJobStatuses = com.example.musicapp.data.stems.StemSeparationScheduler.statuses
-    val modelDownloadState = com.example.musicapp.data.stems.StemModelManager.getInstance(context).state
-    val bundledModelError = com.example.musicapp.data.stems.StemModelManager.getInstance(context).bundledError
-    private var lastNonOffSpatialMode = com.example.musicapp.audio.director.SpatialMode.FULL
 
     // Song / Video switch: the current song's music video, if it has one.
     private val _availableVideoId = MutableStateFlow<String?>(null)
@@ -146,9 +141,14 @@ class MainScreenViewModel(private val dataRepository: DataRepository, private va
             ContextCompat.getMainExecutor(context)
         )
 
-        // Debounced search (snappy 120ms so search completes under 2s total)
+        // Warm DNS/TLS/HTTP2 sockets for YouTube Music and Saavn early so first search is crisp.
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            com.example.musicapp.data.provider.ProviderRouter.shared.warmupAsync()
+        }
+
+        // Debounced search (100ms keeps typing responsive while avoiding spam)
         viewModelScope.launch {
-            _searchQuery.debounce(120).collect { query ->
+            _searchQuery.debounce(100).collect { query ->
                 val trimmed = query.trim()
                 if (trimmed.isNotBlank()) executeSearch(trimmed)
             }
@@ -341,6 +341,7 @@ class MainScreenViewModel(private val dataRepository: DataRepository, private va
         val shuffle = _isShuffle.value
 
         // Optimistic UI state.
+        com.example.musicapp.data.network.LatencyTelemetry.recordStage("tap_to_play", song.videoId, 0L, "title=${song.title}")
         _currentQueue.value = effective
         currentQueueIndex = startIndex
         _currentSong.value = song
@@ -488,19 +489,34 @@ class MainScreenViewModel(private val dataRepository: DataRepository, private va
             return
         }
         searchJob = viewModelScope.launch {
+            val uiSearchStartMs = System.currentTimeMillis()
             _uiState.value = MainScreenUiState.Loading
             try {
-                val results = dataRepository.searchSongs(query)
-                if (!isActive || _searchQuery.value.trim() != query) return@launch
-                searchCache[query] = results
-                _uiState.value = MainScreenUiState.Success(results)
-                if (results.isNotEmpty()) {
-                    val userId = com.example.musicapp.data.auth.UserManager.getInstance(context).currentUser.value.id
-                    runCatching {
-                        com.example.musicapp.data.recommend.ListeningLog.getInstance(context).recordSearch(
-                            com.example.musicapp.data.recommend.SearchSignal(userId = userId, query = query)
+                var latest = emptyList<SongInfo>()
+                var recordedSignal = false
+                var loggedFirstShown = false
+                dataRepository.searchSongsStream(query).collect { batch ->
+                    if (!isActive || _searchQuery.value.trim() != query) return@collect
+                    latest = batch
+                    _uiState.value = MainScreenUiState.Success(batch)
+                    if (!loggedFirstShown) {
+                        loggedFirstShown = true
+                        com.example.musicapp.data.network.LatencyTelemetry.recordStage(
+                            "search_ui_shown", query, System.currentTimeMillis() - uiSearchStartMs, "count=${batch.size}"
                         )
                     }
+                    if (!recordedSignal && batch.isNotEmpty()) {
+                        recordedSignal = true
+                        val userId = com.example.musicapp.data.auth.UserManager.getInstance(context).currentUser.value.id
+                        runCatching {
+                            com.example.musicapp.data.recommend.ListeningLog.getInstance(context).recordSearch(
+                                com.example.musicapp.data.recommend.SearchSignal(userId = userId, query = query)
+                            )
+                        }
+                    }
+                }
+                if (isActive && _searchQuery.value.trim() == query && latest.isNotEmpty()) {
+                    searchCache[query] = latest
                 }
             } catch (e: Exception) {
                 if (isActive) _uiState.value = MainScreenUiState.Error(e.message ?: "Search failed. Please try again.")
@@ -533,52 +549,4 @@ class MainScreenViewModel(private val dataRepository: DataRepository, private va
     fun setSoundAdaptive(enabled: Boolean) = soundEngine.update(soundSettings.value.copy(adaptive = enabled))
 
     fun setSoundCheck(enabled: Boolean) = soundEngine.update(soundSettings.value.copy(soundCheck = enabled))
-
-    fun toggleSpatialBypass() {
-        val cur = soundSettings.value
-        val active = cur.spatialMode
-        if (active != com.example.musicapp.audio.director.SpatialMode.OFF) {
-            lastNonOffSpatialMode = active
-            soundEngine.update(cur.copy(spatialMode = com.example.musicapp.audio.director.SpatialMode.OFF))
-        } else {
-            val resumeMode = if (lastNonOffSpatialMode == com.example.musicapp.audio.director.SpatialMode.OFF) {
-                com.example.musicapp.audio.director.SpatialMode.FULL
-            } else {
-                lastNonOffSpatialMode
-            }
-            soundEngine.update(cur.copy(experimentalStageBetaEnabled = true, spatialMode = resumeMode))
-        }
-    }
-
-    fun logStageFeedback(song: SongInfo, isThumbsUp: Boolean): com.example.musicapp.audio.StageFeedbackEntry {
-        return soundEngine.logCurrentStageFeedback(
-            rating = if (isThumbsUp) "great" else "hurt",
-            songId = song.videoId,
-            songTitle = song.title,
-            posMs = _currentPosition.value
-        )
-    }
-
-    fun enablePublic3dFromFirstRun() {
-        val consent = com.example.musicapp.data.stems.StemConsentSettings.getInstance(context)
-        consent.markFirstRunPromptShown()
-        consent.grantConsent()
-        consent.setWifiOnly(true)
-        soundEngine.update(
-            soundSettings.value.copy(
-                experimentalStageBetaEnabled = true,
-                spatialMode = com.example.musicapp.audio.director.SpatialMode.FULL,
-                spatialIntensity = 1.0f,
-                comfortCap = true,
-                hrtfPackId = com.example.musicapp.audio.hrtf.BundledResourceHrtfProvider.PACK_MIT_KEMAR
-            )
-        )
-        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
-            runCatching { com.example.musicapp.data.stems.StemModelManager.getInstance(context).ensureModelReady() }
-        }
-    }
-
-    fun declinePublic3dFromFirstRun() {
-        com.example.musicapp.data.stems.StemConsentSettings.getInstance(context).markFirstRunPromptShown()
-    }
 }

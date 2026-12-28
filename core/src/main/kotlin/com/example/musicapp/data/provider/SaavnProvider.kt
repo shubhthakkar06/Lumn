@@ -1,6 +1,8 @@
 package com.example.musicapp.data.provider
 
+import com.example.musicapp.data.network.LatencyTelemetry
 import com.example.musicapp.data.network.SongInfo
+import com.example.musicapp.data.network.awaitExecute
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -60,7 +62,10 @@ class SaavnProvider(
     }
 
     override suspend fun search(query: String): List<SongInfo> = withContext(Dispatchers.IO) {
+        val startMs = System.currentTimeMillis()
         val results = mutableListOf<SongInfo>()
+        var httpCode: Int? = null
+        var err: String? = null
         try {
             val encoded = URLEncoder.encode(query, "UTF-8")
             val url = "https://www.jiosaavn.com/api.php?__call=search.getResults&q=$encoded&_format=json&_marker=0&ctx=android&p=1&n=20"
@@ -68,8 +73,12 @@ class SaavnProvider(
                 .url(url)
                 .header("User-Agent", "Mozilla/5.0 (Linux; Android 14; Mobile)")
                 .build()
-            val jsonStr = httpClient.newCall(request).execute().use { response ->
-                if (response.isSuccessful) response.body?.string() else null
+            val jsonStr = httpClient.awaitExecute(request).use { response ->
+                httpCode = response.code
+                if (response.isSuccessful) response.body?.string() else {
+                    err = "http_${response.code}"
+                    null
+                }
             }
             if (jsonStr != null) {
                 val root = json.parseToJsonElement(jsonStr) as? JsonObject
@@ -82,10 +91,24 @@ class SaavnProvider(
                     }
                     results.add(song)
                 }
+                if (results.isEmpty()) err = "empty_results"
             }
         } catch (e: Exception) {
+            err = "${e.javaClass.simpleName}:${e.message}"
             System.err.println("SaavnProvider search failed: ${e.message}")
         }
+        LatencyTelemetry.recordProvider(
+            LatencyTelemetry.ProviderEvent(
+                provider = name,
+                operation = "search",
+                target = query,
+                elapsedMs = System.currentTimeMillis() - startMs,
+                httpStatus = httpCode,
+                success = results.isNotEmpty(),
+                itemCount = results.size,
+                errorReason = if (results.isEmpty()) err else null
+            )
+        )
         results
     }
 
@@ -95,12 +118,27 @@ class SaavnProvider(
         artist: String?,
         durationSeconds: Long,
         quality: StreamQuality
-    ): StreamResult = when (val result = resolveBestQuality(trackRef, title, artist, durationSeconds)) {
-        is StreamResult.Success -> result.copy(
-            streamUrl = quality.applyToSaavnUrl(result.streamUrl),
-            bitrateKbps = quality.kbps
+    ): StreamResult {
+        val startMs = System.currentTimeMillis()
+        val res = when (val result = resolveBestQuality(trackRef, title, artist, durationSeconds)) {
+            is StreamResult.Success -> result.copy(
+                streamUrl = quality.applyToSaavnUrl(result.streamUrl),
+                bitrateKbps = quality.kbps
+            )
+            is StreamResult.Failure -> result
+        }
+        LatencyTelemetry.recordProvider(
+            LatencyTelemetry.ProviderEvent(
+                provider = name,
+                operation = "resolve_stream",
+                target = "$trackRef|${title.orEmpty()}",
+                elapsedMs = System.currentTimeMillis() - startMs,
+                success = res is StreamResult.Success,
+                itemCount = if (res is StreamResult.Success) 1 else 0,
+                errorReason = (res as? StreamResult.Failure)?.reason
+            )
         )
-        is StreamResult.Failure -> result
+        return res
     }
 
     private suspend fun resolveBestQuality(
@@ -149,12 +187,8 @@ class SaavnProvider(
             }
         }
 
-        // 3. Fallback search by title and artist (single fast lookup)
-        val searchQueries = if (!title.isNullOrBlank() && !artist.isNullOrBlank()) {
-            listOf("$title $artist")
-        } else {
-            listOfNotNull(title?.takeIf { it.isNotBlank() })
-        }
+        // 3. Fallback search across >= 3 normalized title/artist variants before giving up
+        val searchQueries = TrackMatching.queryVariants(title, artist).take(4)
         for (q in searchQueries) {
             try {
                 val hit = TrackMatching.bestPlayable(title, artist, durationSeconds, search(q))
@@ -162,8 +196,8 @@ class SaavnProvider(
                     memoryStreamCache[trackRef] = hit.audioStreamUrl
                     return@withContext StreamResult.Success(streamUrl = hit.audioStreamUrl, providerName = name)
                 }
-            } catch (e: Exception) {
-                // continue to next query
+            } catch (_: Exception) {
+                // continue to next query variant
             }
         }
 

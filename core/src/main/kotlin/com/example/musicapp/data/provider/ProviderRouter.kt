@@ -1,12 +1,16 @@
 package com.example.musicapp.data.provider
 
+import com.example.musicapp.data.network.LatencyTelemetry
 import com.example.musicapp.data.network.SongInfo
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.channelFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
@@ -28,18 +32,31 @@ class ProviderRouter(
         jamendoProvider
     )
 
-    // Sliding window of last 20 outcomes per provider: true = success, false = failure
+    // Sliding window of last 20 outcomes per provider + circuit breaker cooldown on repeated failures
     private val providerHistory = ConcurrentHashMap<String, ConcurrentLinkedQueue<Boolean>>()
+    private val consecutiveFailures = ConcurrentHashMap<String, java.util.concurrent.atomic.AtomicInteger>()
+    private val circuitOpenUntilMs = ConcurrentHashMap<String, Long>()
 
-    // Cached stream URLs with expiry timestamp (Epoch ms)
-    data class CachedStream(
-        val url: String,
-        val providerName: String,
-        val expiresAtMs: Long
-    )
-    private data class CachedSearch(val results: List<SongInfo>, val expiresAtMs: Long)
-    private val searchCache = ConcurrentHashMap<String, CachedSearch>()
-    private val streamCache = ConcurrentHashMap<String, CachedStream>()
+    private val circuitBreakerThreshold = 5
+    private val circuitCooldownMs = 15_000L
+
+    fun isCircuitOpen(providerName: String): Boolean {
+        val until = circuitOpenUntilMs[providerName] ?: return false
+        if (System.currentTimeMillis() < until) return true
+        circuitOpenUntilMs.remove(providerName)
+        return false
+    }
+
+    private fun recordSearchHealth(providerName: String, healthy: Boolean) {
+        val history = providerHistory.getOrPut(providerName) { ConcurrentLinkedQueue() }
+        history.add(healthy)
+        while (history.size > 20) history.poll()
+        // Secondary catalogs (Audius/Jamendo) use search outages for circuit breaking too;
+        // primary catalogs keep search health separate from stream resolution so stress bursts never mute YouTube/Saavn.
+        if (providerName != "YouTube" && providerName != "Saavn") {
+            recordOutcome(providerName, healthy)
+        }
+    }
 
     companion object {
         /** One router per process, so stream caches and provider health are shared. */
@@ -49,14 +66,23 @@ class ProviderRouter(
     init {
         allProviders.forEach { p ->
             providerHistory[p.name] = ConcurrentLinkedQueue()
+            consecutiveFailures[p.name] = java.util.concurrent.atomic.AtomicInteger(0)
         }
     }
 
-    private fun recordOutcome(providerName: String, success: Boolean) {
+    private fun recordOutcome(providerName: String, healthy: Boolean) {
         val history = providerHistory.getOrPut(providerName) { ConcurrentLinkedQueue() }
-        history.add(success)
+        history.add(healthy)
         while (history.size > 20) {
             history.poll()
+        }
+        val streak = consecutiveFailures.getOrPut(providerName) { java.util.concurrent.atomic.AtomicInteger(0) }
+        if (healthy) {
+            streak.set(0)
+            circuitOpenUntilMs.remove(providerName)
+        } else if (streak.incrementAndGet() >= circuitBreakerThreshold) {
+            circuitOpenUntilMs[providerName] = System.currentTimeMillis() + circuitCooldownMs
+            streak.set(0)
         }
     }
 
@@ -167,17 +193,155 @@ class ProviderRouter(
         return score
     }
 
+    fun warmupAsync() {
+        runCatching { com.example.musicapp.data.network.OkHttpDownloader.warmSearchConnections() }
+    }
+
+    private fun indexCrossMatches(resultsByProvider: List<Pair<MusicProvider, List<SongInfo>>>) {
+        resultsByProvider.forEach { (provider, songs) ->
+            if (provider.name == "Saavn") {
+                songs.forEach { song ->
+                    if (!song.audioStreamUrl.isNullOrBlank()) {
+                        val key = "${normalize(TrackMatching.cleanTitle(song.title))}|${normalize(song.artist.split(",", "&").firstOrNull())}"
+                        com.example.musicapp.data.network.PersistentCacheStore.putCrossMatch(key, song)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun rankAndDeduplicate(
+        query: String,
+        resultsByProvider: List<Pair<MusicProvider, List<SongInfo>>>
+    ): List<SongInfo> {
+        indexCrossMatches(resultsByProvider)
+        val positionBonus = HashMap<SongInfo, Int>()
+        resultsByProvider.forEach { (_, songs) ->
+            songs.forEachIndexed { index, song ->
+                // Equal rank weighting across primary catalogs + modest tie-breaker for direct CDN streams
+                val bonus = maxOf(0, 8 - 2 * index) + if (!song.audioStreamUrl.isNullOrBlank()) 2 else 0
+                positionBonus.merge(song, bonus, ::maxOf)
+            }
+        }
+        val ranked = resultsByProvider.flatMap { it.second }
+            .sortedWith(
+                compareByDescending<SongInfo> { relevance(query, it) + (positionBonus[it] ?: 0) }
+                    .thenByDescending { it.popularityScore }
+                    .thenByDescending { !it.audioStreamUrl.isNullOrBlank() }
+            )
+        val uniqueIds = LinkedHashMap<String, SongInfo>()
+        ranked.forEach { song -> uniqueIds.putIfAbsent(song.videoId, song) }
+        return SearchResultDeduplicator.deduplicate(uniqueIds.values.toList()).take(40)
+    }
+
+    /**
+     * Progressive search stream: checks persistent disk/memory TTL cache first, emits fast initial hits
+     * (Saavn ~290ms) immediately and updates cleanly when YouTube Music arrives.
+     */
+    fun searchStream(query: String): Flow<List<SongInfo>> = channelFlow {
+        val searchStartMs = System.currentTimeMillis()
+        val trimmed = query.trim()
+        if (trimmed.isBlank()) {
+            send(emptyList())
+            return@channelFlow
+        }
+        val cacheKey = normalize(trimmed)
+        com.example.musicapp.data.network.PersistentCacheStore.getSearch(cacheKey)?.let { cached ->
+            LatencyTelemetry.recordStage("search_first_result", trimmed, System.currentTimeMillis() - searchStartMs, "cache=true count=${cached.size}")
+            send(cached)
+            return@channelFlow
+        }
+
+        val primary = allProviders.filter { it.name == "Saavn" || it.name == "YouTube" }
+            .ifEmpty { allProviders }
+            .filterNot { isCircuitOpen(it.name) }
+            .ifEmpty { allProviders.filter { it.name == "Saavn" || it.name == "YouTube" }.ifEmpty { allProviders } }
+        val secondary = allProviders.filterNot { it in primary }.filterNot { isCircuitOpen(it.name) }
+        val collected = java.util.Collections.synchronizedList(mutableListOf<Pair<MusicProvider, List<SongInfo>>>())
+        val emitMutex = kotlinx.coroutines.sync.Mutex()
+        var emittedNonEmpty = false
+        var loggedFirst = false
+
+        val deadlineDone = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val remainingPrimary = java.util.concurrent.atomic.AtomicInteger(primary.size)
+        val searchJob = kotlinx.coroutines.SupervisorJob()
+        val searchScope = kotlinx.coroutines.CoroutineScope(searchJob + Dispatchers.IO)
+        primary.forEach { provider ->
+            searchScope.launch {
+                val timeoutMs = if (provider.name == "YouTube") 3_600L else 1_600L
+                val pStart = System.currentTimeMillis()
+                val hits = runCatching {
+                    kotlinx.coroutines.withTimeoutOrNull(timeoutMs) { provider.search(trimmed) }
+                }.getOrNull()
+                if (hits == null) {
+                    LatencyTelemetry.recordProvider(
+                        LatencyTelemetry.ProviderEvent(provider.name, "search_timeout", trimmed, System.currentTimeMillis() - pStart, null, false, 0, "timeout_${timeoutMs}ms")
+                    )
+                }
+                recordSearchHealth(provider.name, hits != null)
+                val safeHits = hits.orEmpty()
+                collected.add(provider to safeHits)
+                if (safeHits.isNotEmpty()) {
+                    val merged = synchronized(collected) { rankAndDeduplicate(trimmed, collected.toList()) }
+                    if (merged.isNotEmpty()) {
+                        emitMutex.lock()
+                        try {
+                            emittedNonEmpty = true
+                            if (!loggedFirst) {
+                                loggedFirst = true
+                                LatencyTelemetry.recordStage("search_first_result", trimmed, System.currentTimeMillis() - searchStartMs, "provider=${provider.name} count=${merged.size}")
+                            }
+                            send(merged)
+                        } finally {
+                            emitMutex.unlock()
+                        }
+                    }
+                }
+                if (remainingPrimary.decrementAndGet() == 0) deadlineDone.complete(Unit)
+            }
+        }
+        // Let cancellable OkHttp calls finish within the 3.9s search budget without stalling the flow.
+        withTimeoutOrNull(3_900L) { deadlineDone.await() }
+        searchJob.cancel()
+
+        var finalList = synchronized(collected) { rankAndDeduplicate(trimmed, collected.toList()) }
+        if (finalList.size < 3 && secondary.isNotEmpty()) {
+            val extra = coroutineScope {
+                secondary.map { provider ->
+                    async(Dispatchers.IO) {
+                        val hits = try {
+                            withTimeoutOrNull(1_100L) { provider.search(trimmed) }
+                        } catch (_: Exception) {
+                            null
+                        }
+                        provider to hits.orEmpty()
+                    }
+                }.awaitAll()
+            }
+            collected.addAll(extra)
+            finalList = synchronized(collected) { rankAndDeduplicate(trimmed, collected.toList()) }
+        }
+
+        LatencyTelemetry.recordStage("search_complete", trimmed, System.currentTimeMillis() - searchStartMs, "count=${finalList.size}")
+        if (finalList.isNotEmpty()) {
+            com.example.musicapp.data.network.PersistentCacheStore.putSearch(cacheKey, finalList, 30 * 60 * 1000L)
+            send(finalList)
+        } else if (!emittedNonEmpty) {
+            send(emptyList())
+        }
+    }
+
     suspend fun search(query: String): List<SongInfo> = withContext(Dispatchers.IO) {
         val trimmed = query.trim()
         if (trimmed.isBlank()) return@withContext emptyList()
         val cacheKey = normalize(trimmed)
-        val now = System.currentTimeMillis()
-        searchCache[cacheKey]?.takeIf { now < it.expiresAtMs }?.let { return@withContext it.results }
+        com.example.musicapp.data.network.PersistentCacheStore.getSearch(cacheKey)?.let { return@withContext it }
 
-        val prioritized = getPrioritizedProviders()
-        val primary = prioritized.filter { it.name == "Saavn" || it.name == "YouTube" }
-            .ifEmpty { prioritized }
-        val secondary = prioritized.filterNot { it in primary }
+        val primary = allProviders.filter { it.name == "Saavn" || it.name == "YouTube" }
+            .ifEmpty { allProviders }
+            .filterNot { isCircuitOpen(it.name) }
+            .ifEmpty { allProviders.filter { it.name == "Saavn" || it.name == "YouTube" }.ifEmpty { allProviders } }
+        val secondary = allProviders.filterNot { it in primary }.filterNot { isCircuitOpen(it.name) }
 
         suspend fun queryProviders(targets: List<MusicProvider>, q: String, ytTimeoutMs: Long, otherTimeoutMs: Long): List<Pair<MusicProvider, List<SongInfo>>> =
             coroutineScope {
@@ -189,48 +353,59 @@ class ProviderRouter(
                         } catch (_: Exception) {
                             null
                         }
-                        recordOutcome(provider.name, hits != null)
+                        recordSearchHealth(provider.name, hits != null)
                         provider to hits.orEmpty()
                     }
                 }.awaitAll()
             }
 
-        // Tier 1: Fast single-round parallel query on primary catalogs (Saavn + YouTube Music),
-        // keeping end-to-end search budget under ~2.0s so search feels instant.
-        val resultsByProvider = queryProviders(primary, trimmed, ytTimeoutMs = 1_850L, otherTimeoutMs = 1_500L).toMutableList()
+        val resultsByProvider = queryProviders(primary, trimmed, ytTimeoutMs = 3_000L, otherTimeoutMs = 1_500L).toMutableList()
 
-        // Tier 2: Only run normalized-vowel or secondary catalogs if primary yielded < 3 hits, within tight 600ms cap.
         val primaryCount = resultsByProvider.sumOf { it.second.size }
         if (primaryCount < 3) {
             val normalizedVowels = trimmed.replace(Regex("([aeiou])\\1+", RegexOption.IGNORE_CASE), "$1")
             if (!normalizedVowels.equals(trimmed, ignoreCase = true)) {
-                resultsByProvider += queryProviders(primary, normalizedVowels, ytTimeoutMs = 700L, otherTimeoutMs = 700L)
+                resultsByProvider += queryProviders(primary, normalizedVowels, ytTimeoutMs = 2_000L, otherTimeoutMs = 900L)
             } else if (secondary.isNotEmpty()) {
-                resultsByProvider += queryProviders(secondary, trimmed, ytTimeoutMs = 700L, otherTimeoutMs = 700L)
+                resultsByProvider += queryProviders(secondary, trimmed, ytTimeoutMs = 1_000L, otherTimeoutMs = 1_000L)
             }
         }
 
-        // Each provider's own ordering is a strong signal; top results get a modest position boost.
-        val positionBonus = HashMap<SongInfo, Int>()
-        resultsByProvider.forEach { (provider, songs) ->
-            songs.forEachIndexed { index, song ->
-                val bonus = if (provider.name == "YouTube") maxOf(0, 12 - 3 * index) else maxOf(0, 6 - 2 * index)
-                positionBonus.merge(song, bonus, ::maxOf)
-            }
-        }
-        val ranked = resultsByProvider.flatMap { it.second }
-            .sortedWith(
-                compareByDescending<SongInfo> { relevance(trimmed, it) + (positionBonus[it] ?: 0) }
-                    .thenByDescending { it.popularityScore }
-                    .thenByDescending { !it.audioStreamUrl.isNullOrBlank() }
-            )
-        val uniqueIds = LinkedHashMap<String, SongInfo>()
-        ranked.forEach { song -> uniqueIds.putIfAbsent(song.videoId, song) }
-        val finalResults = SearchResultDeduplicator.deduplicate(uniqueIds.values.toList()).take(40)
+        val finalResults = rankAndDeduplicate(trimmed, resultsByProvider)
         if (finalResults.isNotEmpty()) {
-            searchCache[cacheKey] = CachedSearch(finalResults, now + 10 * 60 * 1000L)
+            com.example.musicapp.data.network.PersistentCacheStore.putSearch(cacheKey, finalResults, 30 * 60 * 1000L)
         }
         finalResults
+    }
+
+    private suspend fun tryProviderWithTimeout(
+        provider: MusicProvider,
+        trackRef: String,
+        title: String?,
+        artist: String?,
+        durationSeconds: Long,
+        quality: StreamQuality,
+        timeoutMs: Long
+    ): StreamResult {
+        return try {
+            val res = withTimeoutOrNull(timeoutMs) {
+                provider.resolveStream(trackRef, title, artist, durationSeconds, quality)
+            }
+            if (res == null) {
+                recordOutcome(provider.name, false)
+                LatencyTelemetry.recordProvider(
+                    LatencyTelemetry.ProviderEvent(provider.name, "resolve_timeout", trackRef, timeoutMs, null, false, 0, "timeout_${timeoutMs}ms")
+                )
+                StreamResult.Failure("${provider.name} timed out (>${timeoutMs}ms)")
+            } else {
+                // "Not in catalog" (StreamResult.Failure) is a normal negative answer, not a network outage.
+                recordOutcome(provider.name, true)
+                res
+            }
+        } catch (e: Exception) {
+            recordOutcome(provider.name, false)
+            StreamResult.Failure("${provider.name} exception: ${e.message}")
+        }
     }
 
     suspend fun resolveStream(
@@ -241,73 +416,127 @@ class ProviderRouter(
         excludedProviders: Set<String> = emptySet(),
         quality: StreamQuality = StreamQuality.HIGH
     ): StreamResult = withContext(Dispatchers.IO) {
-        // Keep stream caches ID-specific. Two recordings can share title/artist text
-        // while mapping to different language versions or remasters.
+        val resolveStartMs = System.currentTimeMillis()
         val cacheKey = "$trackRef:${normalize(title)}:${normalize(artist)}:${quality.name}"
 
-        // 1. Check valid cache
-        streamCache[cacheKey]?.let { cached ->
-            // A retry may explicitly exclude the provider that supplied this cached URL.
-            // Returning it here defeats fallback and replays the same broken stream.
-            if (System.currentTimeMillis() < cached.expiresAtMs && cached.providerName !in excludedProviders) {
-                return@withContext StreamResult.Success(
-                    streamUrl = cached.url,
-                    providerName = cached.providerName
-                )
-            } else {
-                streamCache.remove(cacheKey)
+        // 1. Check persistent memory + disk stream cache
+        com.example.musicapp.data.network.PersistentCacheStore.getStream(cacheKey, excludedProviders)?.let { cached ->
+            LatencyTelemetry.recordStage("stream_resolve", trackRef, System.currentTimeMillis() - resolveStartMs, "provider=${cached.providerName} cache=true")
+            return@withContext StreamResult.Success(
+                streamUrl = cached.url,
+                providerName = cached.providerName,
+                bitrateKbps = cached.bitrateKbps
+            )
+        }
+
+        // 2. Fast exact cross-match hit (cached from search) for non-Saavn IDs when Saavn isn't excluded
+        val wantsSpecificVersion = listOf("live", "remix", "slowed", "reverb", "acoustic", "instrumental", "karaoke", "cover", "lofi", "unplugged", "8d")
+            .any { title.orEmpty().contains(it, ignoreCase = true) }
+        if (!trackRef.startsWith("saavn_") && !wantsSpecificVersion && "Saavn" !in excludedProviders && !title.isNullOrBlank()) {
+            val crossKey = "${normalize(TrackMatching.cleanTitle(title))}|${normalize(artist?.split(",", "&")?.firstOrNull())}"
+            com.example.musicapp.data.network.PersistentCacheStore.getCrossMatch(crossKey)?.let { cross ->
+                if (TrackMatching.confidence(title, artist.orEmpty(), durationSeconds, cross) >= TrackMatching.MIN_CONFIDENCE &&
+                    !cross.audioStreamUrl.isNullOrBlank()
+                ) {
+                    val sized = quality.applyToSaavnUrl(cross.audioStreamUrl)
+                    com.example.musicapp.data.network.PersistentCacheStore.putStream(cacheKey, sized, "Saavn", quality.kbps, 25 * 60 * 1000L)
+                    LatencyTelemetry.recordStage("stream_resolve", trackRef, System.currentTimeMillis() - resolveStartMs, "provider=Saavn cross_cache=true")
+                    return@withContext StreamResult.Success(streamUrl = sized, providerName = "Saavn", bitrateKbps = quality.kbps)
+                }
             }
         }
 
-        // 2. Try prioritized providers with adaptive timeout (6s for YouTube, 3s for CDN)
-        val prioritized = getPrioritizedProviders()
-        val sourceOrdered = when {
-            trackRef.startsWith("saavn_") -> prioritized.sortedBy { if (it.name == "Saavn") 0 else 1 }
-            trackRef.startsWith("audius_") -> prioritized.sortedBy { if (it.name == "Audius") 0 else 1 }
-            trackRef.startsWith("jamendo_") -> prioritized.sortedBy { if (it.name == "Jamendo") 0 else 1 }
-            trackRef.length == 11 && !trackRef.startsWith("track_") -> prioritized.sortedBy { if (it.name == "YouTube") 0 else 1 }
-            else -> prioritized
-        }
-        val providers = sourceOrdered.filterNot { it.name in excludedProviders }
+        // 3. Active healthy providers (never circuit-break explicit YouTube catalog lookups)
+        val isExplicitYtId = trackRef.length == 11 && !trackRef.startsWith("track_")
+        val prioritized = getPrioritizedProviders().filterNot { p ->
+            p.name in excludedProviders || (isCircuitOpen(p.name) && !(isExplicitYtId && p.name == "YouTube"))
+        }.ifEmpty { getPrioritizedProviders().filterNot { it.name in excludedProviders } }
+        val byName = prioritized.associateBy { it.name }
         var lastFailureReason = "No provider could resolve track $trackRef"
 
-        for (provider in providers) {
-            try {
-                val timeoutMs = if (provider.name == "YouTube") 8_000L else 2_800L
-                val result = withTimeoutOrNull(timeoutMs) {
-                    provider.resolveStream(trackRef, title, artist, durationSeconds, quality)
-                }
-
-                if (result is StreamResult.Success) {
-                    recordOutcome(provider.name, true)
-                    // Cache stream for 30 minutes
-                    val expiry = System.currentTimeMillis() + (30 * 60 * 1000L)
-                    streamCache[cacheKey] = CachedStream(
-                        url = result.streamUrl,
-                        providerName = provider.name,
-                        expiresAtMs = expiry
-                    )
-                    return@withContext result
-                } else if (result is StreamResult.Failure) {
-                    // "Not in this catalog" is an answer, not an outage.
-                    lastFailureReason = "${provider.name}: ${result.reason}"
-                } else {
-                    // Timed out (null)
-                    recordOutcome(provider.name, false)
-                    lastFailureReason = "${provider.name} timed out (>${timeoutMs}ms)"
-                }
-            } catch (e: Exception) {
-                recordOutcome(provider.name, false)
-                lastFailureReason = "${provider.name} exception: ${e.message}"
-            }
+        fun cacheAndReturn(res: StreamResult.Success): StreamResult.Success {
+            com.example.musicapp.data.network.PersistentCacheStore.putStream(
+                cacheKey, res.streamUrl, res.providerName, res.bitrateKbps, 25 * 60 * 1000L
+            )
+            LatencyTelemetry.recordStage("stream_resolve", trackRef, System.currentTimeMillis() - resolveStartMs, "provider=${res.providerName} cache=false")
+            return res
         }
 
+        fun timeoutFor(p: MusicProvider): Long = when (p.name) {
+            "YouTube" -> 6_500L
+            "Saavn" -> 2_200L
+            "Audius" -> 1_600L
+            else -> 1_200L
+        }
+
+        val explicitProvider = when {
+            trackRef.startsWith("saavn_") -> byName["Saavn"]
+            trackRef.startsWith("audius_") -> byName["Audius"]
+            trackRef.startsWith("jamendo_") -> byName["Jamendo"]
+            else -> null
+        }
+        if (explicitProvider != null) {
+            val res = tryProviderWithTimeout(explicitProvider, trackRef, title, artist, durationSeconds, quality, timeoutFor(explicitProvider))
+            if (res is StreamResult.Success) return@withContext cacheAndReturn(res)
+            lastFailureReason = (res as StreamResult.Failure).reason
+        }
+
+        // 4. Parallel race across Saavn + YouTube so slow extraction never blocks a 290ms verified Saavn CDN hit
+        val raceCandidates = buildList {
+            if (!wantsSpecificVersion && "Saavn" != explicitProvider?.name) byName["Saavn"]?.let { if (!title.isNullOrBlank()) add(it) }
+            if ("YouTube" != explicitProvider?.name) byName["YouTube"]?.let { add(it) }
+        }
+        if (raceCandidates.size >= 2) {
+            val winnerDeferred = kotlinx.coroutines.CompletableDeferred<StreamResult.Success?>()
+            val remainingCount = java.util.concurrent.atomic.AtomicInteger(raceCandidates.size)
+            val raceJob = kotlinx.coroutines.SupervisorJob()
+            val raceScope = kotlinx.coroutines.CoroutineScope(raceJob + Dispatchers.IO)
+            raceCandidates.forEach { provider ->
+                raceScope.launch {
+                    val r = tryProviderWithTimeout(provider, trackRef, title, artist, durationSeconds, quality, timeoutFor(provider))
+                    if (r is StreamResult.Success) {
+                        if (winnerDeferred.complete(r)) {
+                            raceJob.cancel()
+                        }
+                    } else {
+                        if (r is StreamResult.Failure) lastFailureReason = r.reason
+                        if (remainingCount.decrementAndGet() == 0) {
+                            winnerDeferred.complete(null)
+                        }
+                    }
+                }
+            }
+            val winner = try {
+                winnerDeferred.await()
+            } finally {
+                raceJob.cancel()
+            }
+            if (winner != null) return@withContext cacheAndReturn(winner)
+        } else if (raceCandidates.size == 1) {
+            val p = raceCandidates[0]
+            val res = tryProviderWithTimeout(p, trackRef, title, artist, durationSeconds, quality, timeoutFor(p))
+            if (res is StreamResult.Success) return@withContext cacheAndReturn(res)
+            lastFailureReason = (res as StreamResult.Failure).reason
+        }
+
+        // 5. Fallback to remaining healthy providers (Audius / Jamendo / skipped primary if primary miss occurred)
+        val skippedPrimary = getPrioritizedProviders().filter {
+            (it.name == "Saavn" || it.name == "YouTube") && it.name !in excludedProviders && it !in raceCandidates && it.name != explicitProvider?.name
+        }
+        val remaining = (skippedPrimary + prioritized.filterNot { it.name == explicitProvider?.name || it in raceCandidates }).distinct()
+        for (provider in remaining) {
+            val res = tryProviderWithTimeout(provider, trackRef, title, artist, durationSeconds, quality, timeoutFor(provider))
+            if (res is StreamResult.Success) return@withContext cacheAndReturn(res)
+            lastFailureReason = (res as StreamResult.Failure).reason
+        }
+
+        LatencyTelemetry.recordStage("stream_resolve_failed", trackRef, System.currentTimeMillis() - resolveStartMs, lastFailureReason)
         StreamResult.Failure(lastFailureReason, canRetryWithOtherProvider = false)
     }
 
     fun invalidateCache(trackRef: String, title: String? = null, artist: String? = null) {
         val prefix = "$trackRef:${normalize(title)}:${normalize(artist)}:"
-        streamCache.keys.removeIf { it.startsWith(prefix) }
+        com.example.musicapp.data.network.PersistentCacheStore.invalidateStreamPrefix(prefix)
         allProviders.forEach { it.invalidateStreamCache(trackRef, title, artist) }
     }
 }

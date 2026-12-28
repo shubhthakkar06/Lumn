@@ -55,12 +55,16 @@ class AndroidAutoAndArtworkTest {
 
         val tree = MediaLibraryTree(context)
         val rootChildren = tree.childrenSync(MediaLibraryTree.ROOT)
-        assertEquals(listOf("Queue", "Playlists", "Library", "Downloads"), rootChildren.map { it.mediaMetadata.title.toString() })
+        assertEquals(listOf("Home", "Library", "Queue", "Playlists"), rootChildren.map { it.mediaMetadata.title.toString() })
 
         val libraryChildren = tree.childrenSync(MediaLibraryTree.LIBRARY)
+        assertTrue(libraryChildren.any { it.mediaId == MediaLibraryTree.PLAYLISTS })
         assertTrue(libraryChildren.any { it.mediaId == MediaLibraryTree.LIKED })
         assertTrue(libraryChildren.any { it.mediaId == MediaLibraryTree.RECENT })
         assertTrue(libraryChildren.any { it.mediaId == MediaLibraryTree.DOWNLOADED })
+
+        val homeChildren = tree.childrenSync(MediaLibraryTree.HOME)
+        assertTrue(homeChildren.any { it.mediaId.startsWith("${MediaLibraryTree.HOME}|") })
 
         val plChildren = tree.childrenSync("${MediaLibraryTree.PLAYLIST_PREFIX}${pl.id}")
         assertEquals("Shuffle Play", plChildren.first().mediaMetadata.title.toString())
@@ -120,10 +124,44 @@ class AndroidAutoAndArtworkTest {
                 songs = listOf(SongInfo("not_dl_1", "Counting Stars", "OneRepublic", ""))
             )
             val tree = MediaLibraryTree(context)
-            val hits = tree.searchSongsList("Counting Stars")
+        val hits = tree.searchSongsList("Counting Stars")
             assertTrue("Expected un-downloaded track hidden in offline car search", hits.none { it.videoId == "not_dl_1" })
         } finally {
             com.example.musicapp.data.network.NetworkStatus.overrideForTest = null
         }
+    }
+
+    @Test
+    fun slidingWindowQueueCentersAroundActiveTrackAndUpdatesOnTransition() {
+        val songs = (0 until 60).map { i ->
+            SongInfo("vid_$i", "Track $i", "Artist $i", "")
+        }
+
+        // At index 0: 0 previous + current + 18 next = 19 items
+        val startSlice = MediaLibraryTree.sliceQueueWindow(songs, activeIndex = 0)
+        assertEquals(0, startSlice.startIndex)
+        assertEquals(0, startSlice.activeWindowIndex)
+        assertEquals(0L, startSlice.activeQueueItemId)
+        assertEquals(19, startSlice.items.size)
+
+        // At index 30 (after track transition): 3 previous (27,28,29) + current (30) + 18 next (31..48) = 22 items
+        val midSlice = MediaLibraryTree.sliceQueueWindow(songs, activeIndex = 30)
+        assertEquals(27, midSlice.startIndex)
+        assertEquals(3, midSlice.activeWindowIndex)
+        assertEquals(30L, midSlice.activeQueueItemId)
+        assertEquals(22, midSlice.items.size)
+        assertEquals("vid_27", midSlice.items.first().value.videoId)
+        assertEquals("▶ Track 30", run {
+            val tree = MediaLibraryTree(context) { songs to 30 }
+            tree.childrenSync(MediaLibraryTree.QUEUE)[3].mediaMetadata.title.toString()
+        })
+
+        // Near end (index 58): 3 previous (55,56,57) + current (58) + 1 next (59) = 5 items
+        val endSlice = MediaLibraryTree.sliceQueueWindow(songs, activeIndex = 58)
+        assertEquals(55, endSlice.startIndex)
+        assertEquals(3, endSlice.activeWindowIndex)
+        assertEquals(58L, endSlice.activeQueueItemId)
+        assertEquals(5, endSlice.items.size)
+        assertEquals("vid_59", endSlice.items.last().value.videoId)
     }
 }

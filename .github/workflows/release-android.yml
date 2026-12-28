@@ -35,6 +35,14 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
+      - name: Cache Robolectric SDK jars
+        uses: actions/cache@v4
+        with:
+          path: ~/.m2/repository/org/robolectric
+          key: ${{ runner.os }}-robolectric-${{ hashFiles('gradle/libs.versions.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-robolectric-
+
       - name: Configure release signing key
         env:
           KEYSTORE_BASE64: ${{ secrets.LUMN_SIGNING_KEYSTORE_BASE64 }}
@@ -62,8 +70,14 @@ jobs:
             echo "Could not read versionName/versionCode from app/build.gradle.kts" >&2
             exit 1
           fi
-          if [[ "$GITHUB_REF_NAME" != "v$VERSION_NAME" ]]; then
-            echo "Tag $GITHUB_REF_NAME must match versionName $VERSION_NAME" >&2
+          if [[ "$GITHUB_REF_NAME" =~ ^v${VERSION_NAME}(-rc[0-9]+)?$ ]]; then
+            if [[ "$GITHUB_REF_NAME" == *"-rc"* ]]; then
+              echo "prerelease=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "prerelease=false" >> "$GITHUB_OUTPUT"
+            fi
+          else
+            echo "Tag $GITHUB_REF_NAME must match v$VERSION_NAME or v$VERSION_NAME-rc<N>" >&2
             exit 1
           fi
           echo "name=$VERSION_NAME" >> "$GITHUB_OUTPUT"
@@ -90,9 +104,15 @@ jobs:
       - name: Publish GitHub Release with APK
         env:
           GH_TOKEN: ${{ github.token }}
+          IS_PRERELEASE: ${{ steps.version.outputs.prerelease }}
         run: |
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
             gh release upload "$GITHUB_REF_NAME" "$RUNNER_TEMP/Lumn.apk" --clobber
+          elif [[ "$IS_PRERELEASE" == "true" ]]; then
+            gh release create "$GITHUB_REF_NAME" "$RUNNER_TEMP/Lumn.apk" \
+              --prerelease \
+              --title "Rivara ${{ steps.version.outputs.name }} ($GITHUB_REF_NAME)" \
+              --notes "Pre-release verification build for Rivara ${{ steps.version.outputs.name }}."
           else
             gh release create "$GITHUB_REF_NAME" "$RUNNER_TEMP/Lumn.apk" \
               --title "Rivara ${{ steps.version.outputs.name }}" \
@@ -100,6 +120,7 @@ jobs:
           fi
 
       - name: Update public app-update manifest on main
+        if: steps.version.outputs.prerelease != 'true'
         env:
           VERSION_NAME: ${{ steps.version.outputs.name }}
           VERSION_CODE: ${{ steps.version.outputs.code }}

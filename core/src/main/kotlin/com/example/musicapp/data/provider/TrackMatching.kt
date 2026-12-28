@@ -40,8 +40,18 @@ object TrackMatching {
             actualArtist.replace(" ", "").contains(wantedArtist.replace(" ", "")) -> 0.88
             else -> tokenOverlap(wantedArtist, actualArtist)
         }
-        if (artistScore < 0.45) return 0.0
         if (wantedArtist.isNotBlank() && hasConflictingPerformerSegment(queryArtist, candidate.artist)) return 0.0
+        val collabMatchesSinglePrimary = wantedArtist.isNotBlank() && run {
+            val wantedSegs = queryArtist.split(Regex("[,&/;]|\\bfeat(?:uring)?\\.?\\b|\\bft\\.?\\b", RegexOption.IGNORE_CASE))
+                .map { seg -> normalize(seg).split(Regex("\\s+")).filter { it.length > 1 && it !in artistStopWords } }
+                .filter { it.isNotEmpty() }
+            val candArtistTokens = actualArtist.split(Regex("\\s+")).filter { it.length > 1 && it !in artistStopWords }.toSet()
+            wantedSegs.size >= 2 && candArtistTokens.isNotEmpty() && wantedSegs.any { seg ->
+                seg.all { tok -> candArtistTokens.any { c -> tokenMatches(tok, c) } }
+            }
+        }
+        val effectiveArtistScore = if (collabMatchesSinglePrimary) maxOf(artistScore, 0.72) else artistScore
+        if (effectiveArtistScore < 0.45) return 0.0
 
         // Version words carry meaning (live/remix/slowed/female/male edits): both sides must agree.
         val wantedVersions = versionWords.filter { hasVersionWord(wantedTitle, it) }
@@ -52,10 +62,49 @@ object TrackMatching {
         val candidateDuration = candidate.durationSeconds
         val durationScore = if (queryDurationSeconds > 0 && candidateDuration > 0) {
             val difference = kotlin.math.abs(queryDurationSeconds - candidateDuration)
-            if (difference > maxOf(12L, (queryDurationSeconds * 0.12).toLong())) return 0.0
+            if (difference > maxOf(20L, (queryDurationSeconds * 0.16).toLong())) return 0.0
             1.0 - (difference.toDouble() / maxOf(queryDurationSeconds, candidateDuration).toDouble())
         } else 0.72
-        return titleScore * 0.62 + artistScore * 0.28 + durationScore * 0.10
+        return titleScore * 0.62 + effectiveArtistScore * 0.28 + durationScore * 0.10
+    }
+
+    /** Strips edition/featured tags (`(feat. ...)`, `- Remastered`, `(From "...")`) while keeping musical version tags. */
+    fun cleanTitle(value: String): String = value
+        .replace(Regex("\\([^)]*\\)|\\[[^]]*]")) { match ->
+            val label = match.value.lowercase()
+            if (versionWords.any { hasVersionWord(label, it) }) " ${match.value}" else " "
+        }
+        .replace(Regex("\\s*-\\s*(?:remaster(?:ed)?|radio edit|single version|deluxe(?: edition)?|explicit|clean).*$", RegexOption.IGNORE_CASE), " ")
+        .replace(Regex("\\s+"), " ")
+        .trim()
+
+    /**
+     * Generates >= 3 normalized query variants for imported playlist tracks and collaborations
+     * (e.g. `"Ignite"` + `"K-391, Alan Walker, Julie Bergan, SEUNGRI"` tries primary, second artist, and clean title).
+     */
+    fun queryVariants(title: String?, artist: String?): List<String> {
+        val rawTitle = title.orEmpty().trim()
+        val cleanedTitle = cleanTitle(rawTitle).ifBlank { rawTitle }
+        if (cleanedTitle.isBlank()) return emptyList()
+        val rawArtist = artist.orEmpty().trim()
+        val segments = rawArtist
+            .split(Regex("[,&/;]|\\bfeat(?:uring)?\\.?\\b|\\bft\\.?\\b|\\bwith\\b", RegexOption.IGNORE_CASE))
+            .map { it.replace(Regex("\\s+"), " ").trim() }
+            .filter { it.isNotBlank() }
+
+        val variants = LinkedHashSet<String>()
+        if (segments.isNotEmpty()) {
+            variants += "$cleanedTitle ${segments[0]}"
+            if (segments.size >= 2) {
+                variants += "$cleanedTitle ${segments[1]}"
+                variants += "$cleanedTitle ${segments.take(2).joinToString(" ")}"
+            }
+        }
+        if (rawArtist.isNotBlank()) {
+            variants += "$cleanedTitle $rawArtist"
+        }
+        variants += cleanedTitle
+        return variants.toList()
     }
 
     /** Best playable hit that passes [MIN_CONFIDENCE], or null. */
@@ -67,8 +116,13 @@ object TrackMatching {
             .maxByOrNull { (candidate, score) -> score + kotlin.math.ln1p(candidate.popularityScore.toDouble()) * 0.001 }
             ?.first
 
-    fun normalize(value: String): String = value.lowercase()
-        .replace(Regex("\\b(official|audio|video|lyrics?|lyric video|visuali[sz]er|hd|hq|4k)\\b", RegexOption.IGNORE_CASE), " ")
+    private fun stripAccents(value: String): String {
+        val nfd = java.text.Normalizer.normalize(value, java.text.Normalizer.Form.NFD)
+        return Regex("\\p{M}+").replace(nfd, "")
+    }
+
+    fun normalize(value: String): String = stripAccents(value).lowercase()
+        .replace(Regex("\\b(official|audio|video|lyrics?|lyric video|visuali[sz]er|hd|hq|4k|remaster(?:ed)?|radio edit|deluxe|single version)\\b", RegexOption.IGNORE_CASE), " ")
         .replace(Regex("\\([^)]*\\)|\\[[^]]*]")) { match ->
             val label = match.value.lowercase()
             if (versionWords.any(label::contains)) label else " "

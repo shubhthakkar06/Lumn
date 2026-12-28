@@ -144,4 +144,36 @@ object MediaCacheProvider {
         }
         return downloadManager!!
     }
+
+    /**
+     * Prefetches the first [maxBytes] of [streamUrl] into ExoPlayer's [SimpleCache] under [cacheKey]
+     * so upcoming queue items start playing in ~0ms.
+     */
+    fun prefetchAudioBuffer(context: Context, cacheKey: String, streamUrl: String, maxBytes: Long = 262_144L) {
+        if (cacheKey.isBlank() || streamUrl.isBlank() || streamUrl.startsWith("file://")) return
+        runCatching {
+            val cache = getSimpleCache(context)
+            val alreadyCached = cache.getCachedBytes(cacheKey, 0L, maxBytes)
+            if (alreadyCached >= maxBytes / 2) return
+            val ds = getCacheDataSourceFactory(context).createDataSource()
+            val spec = androidx.media3.datasource.DataSpec.Builder()
+                .setUri(streamUrl)
+                .setKey(cacheKey)
+                .setPosition(0L)
+                .setLength(maxBytes)
+                .build()
+            try {
+                ds.open(spec)
+                val buf = ByteArray(16 * 1024)
+                var readTotal = 0L
+                while (readTotal < maxBytes) {
+                    val n = ds.read(buf, 0, buf.size)
+                    if (n <= 0) break
+                    readTotal += n
+                }
+            } finally {
+                runCatching { ds.close() }
+            }
+        }
+    }
 }

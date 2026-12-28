@@ -1,5 +1,6 @@
 package com.example.musicapp.data.provider
 
+import com.example.musicapp.data.network.LatencyTelemetry
 import com.example.musicapp.data.network.SongInfo
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -15,7 +16,7 @@ import java.net.URLEncoder
  * Jamendo Creative Commons Music Provider.
  */
 class JamendoProvider(
-    private val httpClient: OkHttpClient = OkHttpClient(),
+    private val httpClient: OkHttpClient = com.example.musicapp.data.network.OkHttpDownloader.FAST_SEARCH_CLIENT,
     private val clientId: String = "b6747d04"
 ) : MusicProvider {
 
@@ -25,7 +26,10 @@ class JamendoProvider(
     private val json = Json { ignoreUnknownKeys = true }
 
     override suspend fun search(query: String): List<SongInfo> = withContext(Dispatchers.IO) {
+        val startMs = System.currentTimeMillis()
         val results = mutableListOf<SongInfo>()
+        var httpCode: Int? = null
+        var err: String? = null
         try {
             val encoded = URLEncoder.encode(query, "UTF-8")
             val url = "https://api.jamendo.com/v3.0/tracks/?client_id=$clientId&format=json&limit=15&search=$encoded&audioformat=mp32"
@@ -35,7 +39,11 @@ class JamendoProvider(
                 .build()
 
             val jsonStr = httpClient.newCall(request).execute().use { response ->
-                if (response.isSuccessful) response.body?.string() else null
+                httpCode = response.code
+                if (response.isSuccessful) response.body?.string() else {
+                    err = "http_${response.code}"
+                    null
+                }
             }
             if (jsonStr != null) {
                 val root = json.parseToJsonElement(jsonStr) as? JsonObject
@@ -62,10 +70,23 @@ class JamendoProvider(
                         )
                     }
                 }
+                if (results.isEmpty()) err = "empty_results"
             }
         } catch (e: Exception) {
-            e.printStackTrace()
+            err = "${e.javaClass.simpleName}:${e.message}"
         }
+        LatencyTelemetry.recordProvider(
+            LatencyTelemetry.ProviderEvent(
+                provider = name,
+                operation = "search",
+                target = query,
+                elapsedMs = System.currentTimeMillis() - startMs,
+                httpStatus = httpCode,
+                success = results.isNotEmpty(),
+                itemCount = results.size,
+                errorReason = if (results.isEmpty()) err else null
+            )
+        )
         results
     }
 

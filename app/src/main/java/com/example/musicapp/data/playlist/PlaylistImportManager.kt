@@ -159,8 +159,9 @@ object PlaylistImportManager {
                 // otherwise use a stable Spotify-based ID and match by title/artist at play time.
                 videoId = match?.videoId
                     ?: if (track.id.length == 11 && !track.id.contains("_")) track.id else "spotify_$stableId",
-                title = match?.title ?: track.title,
-                artist = match?.artist ?: track.artists,
+                title = track.title.ifBlank { match?.title.orEmpty() },
+                artist = track.artists.takeIf { it.isNotBlank() && !it.equals("Unknown Artist", true) }
+                    ?: match?.artist.orEmpty(),
                 albumArtUrl = track.albumArtUrl.ifBlank { match?.albumArtUrl.orEmpty().ifBlank { fallbackCover } },
                 audioStreamUrl = null,
                 albumName = match?.albumName?.ifBlank { track.albumName } ?: track.albumName,

@@ -1,8 +1,5 @@
 package com.example.musicapp.audio
 
-import com.example.musicapp.audio.director.SpatialMode
-import com.example.musicapp.audio.director.SpatialRenderMode
-import com.example.musicapp.audio.hrtf.BundledResourceHrtfProvider
 import kotlinx.serialization.Serializable
 
 /** Where the sound is going; the engine tunes itself to it. */
@@ -50,25 +47,7 @@ data class SoundSettings(
     /** Apple Sound Check-style automatic RMS loudness leveling across quiet and loud masters. */
     val soundCheck: Boolean = true,
     /** Tune automatically to the connected output (speaker, buds, car…). */
-    val adaptive: Boolean = true,
-    /** Master M4 opt-in gate for Experimental 3D Stage (beta); off by default with obvious Bypass. */
-    val experimentalStageBetaEnabled: Boolean = false,
-    /** Binaural Stage Director mode (Off / Subtle / Full). */
-    val spatialMode: SpatialMode = SpatialMode.OFF,
-    /** Binaural rendering architecture (Mix-Preserving Delta vs legacy Full-Stem HRTF). */
-    val spatialRenderMode: SpatialRenderMode = SpatialRenderMode.MIX_PRESERVING_DELTA,
-    /** Stage Director delta mix & movement intensity scale [0.0..1.0]. */
-    val spatialIntensity: Float = 1.0f,
-    /** Enforces PerceptualConfig speed & concurrent mover caps when enabled. */
-    val comfortCap: Boolean = true,
-    /** Selected HRTF pack id (`mit_kemar_256` or `sadie_d1_256`). */
-    val hrtfPackId: String = BundledResourceHrtfProvider.PACK_MIT_KEMAR,
-    /** Compensate binaural stage for Android Spatializer head-tracking when supported. */
-    val headTrackingEnabled: Boolean = false,
-    /** Caps interaural time difference to PerceptualConfig.MAX_EFFECTIVE_ITD_SECONDS (0.5 ms). */
-    val itdClampEnabled: Boolean = true,
-    /** Aligns high-frequency interaural phase above 1.5 kHz to avoid mono-fold comb filtering. */
-    val highFreqPhaseAlignEnabled: Boolean = true
+    val adaptive: Boolean = true
 ) {
     companion object {
         fun preset(mode: SoundMode): SoundSettings = when (mode) {
@@ -79,13 +58,13 @@ data class SoundSettings(
             )
             SoundMode.CINEMATIC -> SoundSettings(
                 mode = mode, bassDb = 4f, trebleDb = 2.5f, presenceDb = 1f,
-                width = 0.45f, space = 0.4f, surround = 0.65f, punch = 0.45f,
-                loudnessDb = 1.5f, clarity = 0.3f, room3d = 0.20f, soundCheck = true, adaptive = true
+                width = 0.55f, space = 0.45f, surround = 0.70f, punch = 0.45f,
+                loudnessDb = 1.5f, clarity = 0.3f, room3d = 0f, soundCheck = true, adaptive = true
             )
             SoundMode.CONCERT -> SoundSettings(
                 mode = mode, bassDb = 2f, trebleDb = 1.5f, presenceDb = 0.5f,
-                width = 0.35f, space = 0.85f, surround = 0.55f, punch = 0.3f,
-                loudnessDb = 1f, clarity = 0.2f, room3d = 0.25f, soundCheck = true, adaptive = true
+                width = 0.45f, space = 0.85f, surround = 0.60f, punch = 0.3f,
+                loudnessDb = 1f, clarity = 0.2f, room3d = 0f, soundCheck = true, adaptive = true
             )
             SoundMode.DEEP_BASS -> SoundSettings(
                 mode = mode, bassDb = 8f, trebleDb = 1.5f, presenceDb = 0f,

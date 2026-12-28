@@ -13,6 +13,8 @@ import java.util.concurrent.ConcurrentHashMap
 
 interface DataRepository {
     suspend fun searchSongs(query: String): List<SongInfo>
+    fun searchSongsStream(query: String): kotlinx.coroutines.flow.Flow<List<SongInfo>> =
+        kotlinx.coroutines.flow.flow { emit(searchSongs(query)) }
     suspend fun getStreamUrl(videoId: String, songTitle: String? = null, artist: String? = null, durationSeconds: Long = 0L): String?
     suspend fun getFreshStreamUrl(videoId: String, songTitle: String? = null, artist: String? = null, durationSeconds: Long = 0L, preferCompatibilityQuality: Boolean = false): String? =
         getStreamUrl(videoId, songTitle, artist, durationSeconds)
@@ -40,6 +42,39 @@ class DefaultDataRepository(private val context: Context) : DataRepository {
 
         val results = providerRouter.search(query)
         return results
+    }
+
+    override fun searchSongsStream(query: String): kotlinx.coroutines.flow.Flow<List<SongInfo>> {
+        val clean = query.trim()
+        val settings = SettingsManager.getInstance(context)
+        val downloads = MusicDownloadManager.getInstance(context).downloadedSongs.value
+        val online = com.example.musicapp.data.network.NetworkStatus.isOnline(context) && !settings.offlineMode.value
+        val playlists = com.example.musicapp.data.playlist.PlaylistManager.getInstance(context)
+        val downloadedIds = downloads.mapTo(HashSet()) { it.videoId }
+
+        val localMatches = if (clean.isBlank()) emptyList() else {
+            val dl = downloads.filter { it.title.contains(clean, true) || it.artist.contains(clean, true) }.map { it.toSongInfo() }
+            val pl = (playlists.likedSongs.value + playlists.playlists.value.flatMap { it.songs })
+                .filter { it.title.contains(clean, true) || it.artist.contains(clean, true) }
+                .filter { online || it.videoId in downloadedIds }
+            (dl + pl).distinctBy { it.videoId }
+        }
+
+        if (!online) {
+            return kotlinx.coroutines.flow.flowOf(localMatches)
+        }
+
+        return kotlinx.coroutines.flow.channelFlow {
+            if (localMatches.isNotEmpty()) send(localMatches)
+            providerRouter.searchStream(clean).collect { remote ->
+                if (localMatches.isEmpty()) {
+                    send(remote)
+                } else {
+                    val merged = (localMatches + remote).distinctBy { it.videoId }
+                    send(merged)
+                }
+            }
+        }
     }
 
     /**
@@ -155,9 +190,16 @@ class DefaultDataRepository(private val context: Context) : DataRepository {
         listOf(videoId, title.orEmpty().trim(), artist.orEmpty().trim(), durationSeconds.toString()).joinToString("|")
 
     override fun prefetchStreamUrls(songs: List<SongInfo>) {
-        songs.forEach { song ->
+        songs.take(2).forEach { song ->
             scope.launch {
-                runCatching { getStreamUrl(song.videoId, song.title, song.artist, song.durationSeconds) }
+                runCatching {
+                    val url = getStreamUrl(song.videoId, song.title, song.artist, song.durationSeconds)
+                    if (!url.isNullOrBlank() && !url.startsWith("file://")) {
+                        com.example.musicapp.data.cache.MediaCacheProvider.prefetchAudioBuffer(
+                            context, song.videoId, url, maxBytes = 262_144L
+                        )
+                    }
+                }
             }
         }
     }

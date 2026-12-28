@@ -14,7 +14,7 @@ import okhttp3.Request
 import java.util.concurrent.ConcurrentHashMap
 
 object PaletteHelper {
-    private val client = OkHttpClient()
+    private val client = com.example.musicapp.data.network.OkHttpDownloader.SHARED_CLIENT
     private val paletteCache = ConcurrentHashMap<String, List<Color>>()
 
     suspend fun extractColorsFromUrl(imageUrl: String): List<Color> = withContext(Dispatchers.IO) {

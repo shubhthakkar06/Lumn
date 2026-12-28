@@ -42,16 +42,29 @@ class TrackDataSource(
     private var delegate: DataSource? = null
     private var openedUri: Uri? = null
 
+    private var firstBytePending = false
+    private var openStartedAtMs = 0L
+    private var currentTrackId = ""
+
     override fun addTransferListener(transferListener: TransferListener) {
         transferListeners += transferListener
     }
 
     override fun open(dataSpec: DataSpec): Long {
+        openStartedAtMs = System.currentTimeMillis()
+        firstBytePending = true
         val ref = TrackMediaItems.parse(dataSpec.uri)
+        currentTrackId = ref?.id ?: dataSpec.key ?: dataSpec.uri.lastPathSegment.orEmpty()
         val (source, spec) = if (ref == null) {
             cachedFactory.createDataSource() to dataSpec
         } else {
             route(ref, dataSpec)
+        }
+        val resolveElapsedMs = System.currentTimeMillis() - openStartedAtMs
+        if (ref != null) {
+            com.example.musicapp.data.network.LatencyTelemetry.recordStage(
+                "track_source_resolved", currentTrackId, resolveElapsedMs, "scheme=${spec.uri.scheme}"
+            )
         }
         transferListeners.forEach(source::addTransferListener)
         delegate = source
@@ -122,8 +135,16 @@ class TrackDataSource(
         }.getOrDefault(false)
     }
 
-    override fun read(buffer: ByteArray, offset: Int, length: Int): Int =
-        delegate?.read(buffer, offset, length) ?: throw IOException("Data source not open")
+    override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+        val n = delegate?.read(buffer, offset, length) ?: throw IOException("Data source not open")
+        if (firstBytePending && n > 0) {
+            firstBytePending = false
+            com.example.musicapp.data.network.LatencyTelemetry.recordStage(
+                "track_first_byte", currentTrackId, System.currentTimeMillis() - openStartedAtMs, "bytes=$n"
+            )
+        }
+        return n
+    }
 
     override fun getUri(): Uri? = openedUri
 

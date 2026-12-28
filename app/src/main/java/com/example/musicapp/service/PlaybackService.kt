@@ -32,10 +32,6 @@ import com.example.musicapp.data.network.SongInfo
 import com.example.musicapp.data.playlist.PlaylistManager
 import com.example.musicapp.data.recommend.RecommendationEngine
 import com.example.musicapp.data.settings.SettingsManager
-import com.example.musicapp.data.stems.ModelDownloadState
-import com.example.musicapp.data.stems.StemConsentSettings
-import com.example.musicapp.data.stems.StemModelManager
-import com.example.musicapp.data.stems.StemSeparationScheduler
 import com.google.common.collect.ImmutableList
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
@@ -98,6 +94,7 @@ class PlaybackService : MediaLibraryService() {
         const val EXTRA_VIDEO_ID = "video_id"
         const val EXTRA_ENABLED = "enabled"
         const val EXTRA_SHUFFLE = "rivara_shuffle"
+        const val EXTRA_ACTIVE_QUEUE_ITEM_ID = "rivara_active_queue_item_id"
 
         @Volatile
         var isAndroidAutoConnected: Boolean = false
@@ -506,9 +503,21 @@ class PlaybackService : MediaLibraryService() {
 
     // ---------------------------------------------------------------- player listener
 
+    private var tapTransitionAtMs = 0L
+
     private val playerListener = object : Player.Listener {
         override fun onPlaybackStateChanged(playbackState: Int) {
-            if (playbackState == Player.STATE_READY) consecutiveFailures = 0
+            if (playbackState == Player.STATE_READY) {
+                consecutiveFailures = 0
+                if (tapTransitionAtMs > 0L) {
+                    val elapsed = System.currentTimeMillis() - tapTransitionAtMs
+                    tapTransitionAtMs = 0L
+                    val mediaId = player?.currentMediaItem?.mediaId.orEmpty()
+                    com.example.musicapp.data.network.LatencyTelemetry.recordStage(
+                        "playback_ready", mediaId, elapsed, ""
+                    )
+                }
+            }
         }
 
         override fun onIsPlayingChanged(isPlaying: Boolean) {
@@ -516,6 +525,7 @@ class PlaybackService : MediaLibraryService() {
         }
 
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+            tapTransitionAtMs = System.currentTimeMillis()
             finishListen(reason)
             listening = mediaItem?.let(TrackMediaItems::toSong)
             listenedMs = 0L
@@ -524,29 +534,24 @@ class PlaybackService : MediaLibraryService() {
             recordPlay(mediaItem)
             val song = mediaItem?.let(TrackMediaItems::toSong)
             com.example.musicapp.audio.SoundEngine.get(this@PlaybackService)
-                .onTrackChanged(
-                    trackKey = "${mediaItem?.mediaId.orEmpty()}|${song?.title.orEmpty()}|${song?.artist.orEmpty()}",
-                    trackId = mediaItem?.mediaId.orEmpty(),
-                    title = song?.title.orEmpty(),
-                    artist = song?.artist.orEmpty(),
-                    initialPosMs = player?.currentPosition?.coerceAtLeast(0L) ?: 0L
-                )
+                .onTrackChanged("${mediaItem?.mediaId.orEmpty()}|${song?.title.orEmpty()}|${song?.artist.orEmpty()}")
             maybeExtendWithAutoplay()
             followVideoMode(mediaItem)
+            prefetchUpcomingQueue()
+            publishExtras()
             refreshMediaButtonPreferences()
             notifyQueueChanged()
             saveQueue()
-            syncAutoStemQueue()
         }
 
-        override fun onPositionDiscontinuity(
-            oldPosition: Player.PositionInfo,
-            newPosition: Player.PositionInfo,
-            reason: Int
-        ) {
-            if (reason == Player.DISCONTINUITY_REASON_SEEK || reason == Player.DISCONTINUITY_REASON_SEEK_ADJUSTMENT) {
-                com.example.musicapp.audio.SoundEngine.get(this@PlaybackService)
-                    .onPlaybackSeek(newPosition.mediaItem?.mediaId.orEmpty(), newPosition.positionMs.coerceAtLeast(0L))
+        private fun prefetchUpcomingQueue() {
+            val p = player ?: return
+            if (!com.example.musicapp.data.network.NetworkStatus.isOnline(this@PlaybackService)) return
+            val cur = p.currentMediaItemIndex
+            val nextSongs = ((cur + 1)..minOf(cur + 2, p.mediaItemCount - 1))
+                .map { TrackMediaItems.toSong(p.getMediaItemAt(it)) }
+            if (nextSongs.isNotEmpty()) {
+                DefaultDataRepository(applicationContext).prefetchStreamUrls(nextSongs)
             }
         }
 
@@ -559,7 +564,6 @@ class PlaybackService : MediaLibraryService() {
                 maybeExtendWithAutoplay()
                 notifyQueueChanged()
                 saveQueue()
-                syncAutoStemQueue()
             }
         }
 
@@ -667,9 +671,11 @@ class PlaybackService : MediaLibraryService() {
     }
 
     private fun publishExtras() {
+        val activeQueueId = (player?.currentMediaItemIndex ?: 0).coerceAtLeast(0).toLong()
         session?.setSessionExtras(
             Bundle().apply {
                 putBoolean(EXTRA_SHUFFLE, shuffleEnabled)
+                putLong(EXTRA_ACTIVE_QUEUE_ITEM_ID, activeQueueId)
                 putBoolean(MediaConstants.EXTRAS_KEY_SLOT_RESERVATION_SEEK_TO_NEXT, true)
                 putBoolean(MediaConstants.EXTRAS_KEY_SLOT_RESERVATION_SEEK_TO_PREV, true)
             }
@@ -687,8 +693,9 @@ class PlaybackService : MediaLibraryService() {
     }
 
     private fun notifyQueueChanged() {
-        val count = player?.mediaItemCount ?: 0
-        session?.notifyChildrenChanged(MediaLibraryTree.QUEUE, count, null)
+        val (songs, idx) = currentQueueSnapshot()
+        val window = MediaLibraryTree.sliceQueueWindow(songs, idx)
+        session?.notifyChildrenChanged(MediaLibraryTree.QUEUE, window.items.size, null)
     }
 
     private fun updateAutoConnectionState() {
@@ -792,36 +799,8 @@ class PlaybackService : MediaLibraryService() {
         scope.launch {
             dm.downloadedSongs.collect { list ->
                 session?.notifyChildrenChanged(MediaLibraryTree.DOWNLOADED, list.size, null)
-                syncAutoStemQueue()
             }
         }
-        scope.launch {
-            var lastBeta = SoundEngine.get(this@PlaybackService).settings.value.experimentalStageBetaEnabled
-            syncAutoStemQueue()
-            SoundEngine.get(this@PlaybackService).settings.collect { st ->
-                if (st.experimentalStageBetaEnabled != lastBeta) {
-                    lastBeta = st.experimentalStageBetaEnabled
-                    syncAutoStemQueue()
-                }
-            }
-        }
-        scope.launch {
-            StemConsentSettings.getInstance(this@PlaybackService).consentGranted.collect { granted ->
-                if (granted) syncAutoStemQueue()
-            }
-        }
-        scope.launch {
-            StemModelManager.getInstance(this@PlaybackService).state.collect { st ->
-                if (st is ModelDownloadState.Ready) syncAutoStemQueue()
-            }
-        }
-    }
-
-    private fun syncAutoStemQueue() {
-        val (songs, idx) = currentQueueSnapshot()
-        val current = songs.getOrNull(idx)
-        val upcoming = if (idx + 1 < songs.size) songs.subList(idx + 1, songs.size) else emptyList()
-        StemSeparationScheduler.updatePlaybackContext(this, false, current, upcoming)
     }
 
     // ---------------------------------------------------------------- autoplay
@@ -856,7 +835,6 @@ class PlaybackService : MediaLibraryService() {
     private fun startTicker() {
         tickerJob = scope.launch {
             var sinceSave = 0L
-            var sinceStemNudge = 0L
             while (isActive) {
                 delay(100)
                 val p = player ?: continue
@@ -876,17 +854,11 @@ class PlaybackService : MediaLibraryService() {
                 }
                 if (p.isPlaying) {
                     listenedMs += 100
-                    SoundEngine.get(this@PlaybackService).updatePlaybackPosition(p.currentPosition.coerceAtLeast(0L))
                 }
                 sinceSave += 100
-                sinceStemNudge += 100
                 if (p.isPlaying && sinceSave >= 15_000) {
                     sinceSave = 0
                     saveQueue()
-                }
-                if (sinceStemNudge >= 60_000) {
-                    sinceStemNudge = 0
-                    StemSeparationScheduler.nudgeResume(this@PlaybackService)
                 }
             }
         }

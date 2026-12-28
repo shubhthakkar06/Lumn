@@ -782,12 +782,23 @@ internal object SpotifyTrackMatcher {
         val tokenCoverage = sourceTokens.intersect(candidateTokens).size.toDouble() / sourceTokens.size.coerceAtLeast(1)
         val titleScore = titleEdit * 0.6 + tokenCoverage * 0.4
         val artistTokens = normalize(source.artists).split(' ').filter { it.length > 1 }.toSet()
+        val candidateArtistAndTitleTokens = (normalize(candidate.artist) + " " + normalize(candidate.title))
+            .split(' ').filter { it.length > 1 }.toSet()
         val candidateArtistTokens = normalize(candidate.artist).split(' ').filter { it.length > 1 }.toSet()
-        val artistOverlap = if (artistTokens.isEmpty()) 0.5 else {
+        val baseArtistOverlap = if (artistTokens.isEmpty()) 0.5 else {
             artistTokens.count { tok ->
-                candidateArtistTokens.any { cand -> com.example.musicapp.data.provider.TrackMatching.tokenMatches(tok, cand) }
+                candidateArtistAndTitleTokens.any { cand -> com.example.musicapp.data.provider.TrackMatching.tokenMatches(tok, cand) }
             }.toDouble() / artistTokens.size
         }
+        // Multi-artist collabs (e.g. Spotify "K-391, Alan Walker, Julie Bergan, SEUNGRI" vs YTM "K-391"):
+        // if at least one listed artist segment matches candidate.artist cleanly without a conflicting performer, keep high match score.
+        val sourceSegments = source.artists.split(Regex("[,&/;]|\\bfeat(?:uring)?\\.?\\b|\\bft\\.?\\b", RegexOption.IGNORE_CASE))
+            .map { seg -> normalize(seg).split(' ').filter { it.length > 1 }.toSet() }
+            .filter { it.isNotEmpty() }
+        val anySegmentMatches = sourceSegments.any { seg ->
+            seg.all { tok -> candidateArtistTokens.any { cand -> com.example.musicapp.data.provider.TrackMatching.tokenMatches(tok, cand) } }
+        }
+        val artistOverlap = if (anySegmentMatches) maxOf(baseArtistOverlap, 0.72) else baseArtistOverlap
         val durationDelta = if (source.durationSeconds > 0 && candidate.durationSeconds > 0) {
             kotlin.math.abs(source.durationSeconds - candidate.durationSeconds)
         } else null

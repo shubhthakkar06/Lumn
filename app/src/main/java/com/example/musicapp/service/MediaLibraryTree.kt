@@ -45,6 +45,13 @@ class MediaLibraryTree(
     private val loadedLists = ConcurrentHashMap<String, List<SongInfo>>()
     private val searchResults = ConcurrentHashMap<String, List<SongInfo>>()
 
+    data class QueueWindowSlice(
+        val startIndex: Int,
+        val activeWindowIndex: Int,
+        val activeQueueItemId: Long,
+        val items: List<IndexedValue<SongInfo>>
+    )
+
     fun root(): MediaItem = folder(
         id = ROOT,
         title = "Rivara",
@@ -60,15 +67,32 @@ class MediaLibraryTree(
     )
 
     fun isAsyncFolder(parentId: String): Boolean =
-        parentId.startsWith(SHOW_PREFIX) || parentId.startsWith(ARTIST_PREFIX)
+        parentId == HOME || parentId.startsWith(SHOW_PREFIX) || parentId.startsWith(ARTIST_PREFIX)
 
     fun childrenSync(parentId: String): List<MediaItem> = when {
         parentId == ROOT -> listOf(
             folder(
+                id = HOME,
+                title = "Home",
+                subtitle = "Continue listening & mixes",
+                type = MediaMetadata.MEDIA_TYPE_FOLDER_MIXED,
+                artworkUri = RivaraArtworkProvider.kindUri(RivaraArtworkProvider.KIND_HOME),
+                listStyle = MediaConstants.EXTRAS_VALUE_CONTENT_STYLE_LIST_ITEM
+            ),
+            folder(
+                id = LIBRARY,
+                title = "Library",
+                subtitle = if (NetworkStatus.isOnline(context)) "Online • Full library" else "Offline • Downloaded only",
+                type = MediaMetadata.MEDIA_TYPE_FOLDER_MIXED,
+                artworkUri = RivaraArtworkProvider.kindUri(RivaraArtworkProvider.KIND_DOWNLOADS),
+                listStyle = MediaConstants.EXTRAS_VALUE_CONTENT_STYLE_LIST_ITEM
+            ),
+            folder(
                 id = QUEUE,
                 title = "Queue",
                 type = MediaMetadata.MEDIA_TYPE_PLAYLIST,
-                artworkUri = queueProvider().first.firstOrNull { it.albumArtUrl.isNotBlank() }
+                artworkUri = queueProvider().first.getOrNull(queueProvider().second)
+                    ?.takeIf { it.albumArtUrl.isNotBlank() }
                     ?.let { RivaraArtworkProvider.uriFor(it.videoId, it.albumArtUrl, RivaraArtworkProvider.KIND_HOME) }
                     ?: RivaraArtworkProvider.kindUri(RivaraArtworkProvider.KIND_HOME)
             ),
@@ -79,22 +103,10 @@ class MediaLibraryTree(
                 artworkUri = playlists.playlists.value.firstOrNull { it.coverUrl.isNotBlank() }
                     ?.let { RivaraArtworkProvider.uriFor(it.id, it.coverUrl, RivaraArtworkProvider.KIND_PLAYLISTS) }
                     ?: RivaraArtworkProvider.kindUri(RivaraArtworkProvider.KIND_PLAYLISTS)
-            ),
-            folder(
-                id = LIBRARY,
-                title = "Library",
-                subtitle = if (NetworkStatus.isOnline(context)) "Online • Full library" else "Offline • Downloaded only",
-                type = MediaMetadata.MEDIA_TYPE_FOLDER_MIXED,
-                artworkUri = RivaraArtworkProvider.kindUri(RivaraArtworkProvider.KIND_HOME),
-                listStyle = MediaConstants.EXTRAS_VALUE_CONTENT_STYLE_LIST_ITEM
-            ),
-            folder(
-                id = DOWNLOADED,
-                title = "Downloads",
-                type = MediaMetadata.MEDIA_TYPE_FOLDER_ALBUMS,
-                artworkUri = RivaraArtworkProvider.kindUri(RivaraArtworkProvider.KIND_DOWNLOADS)
             )
         )
+
+        parentId == HOME -> buildHomeItems(onlineRecs = emptyList())
 
         parentId == LIBRARY -> buildList {
             val isOnline = NetworkStatus.isOnline(context)
@@ -104,6 +116,16 @@ class MediaLibraryTree(
             val artistsCount = libraryArtists().size
             add(
                 folder(
+                    id = PLAYLISTS,
+                    title = "Playlists",
+                    subtitle = "${playlists.playlists.value.size + 1} playlists",
+                    type = MediaMetadata.MEDIA_TYPE_FOLDER_PLAYLISTS,
+                    artworkUri = RivaraArtworkProvider.kindUri(RivaraArtworkProvider.KIND_PLAYLISTS),
+                    listStyle = MediaConstants.EXTRAS_VALUE_CONTENT_STYLE_LIST_ITEM
+                )
+            )
+            add(
+                folder(
                     id = LIKED,
                     title = "Liked Songs",
                     subtitle = "${liked.size} ${if (liked.size == 1) "song" else "songs"}",
@@ -111,6 +133,16 @@ class MediaLibraryTree(
                     artworkUri = liked.firstOrNull { it.albumArtUrl.isNotBlank() }
                         ?.let { RivaraArtworkProvider.uriFor(it.videoId, it.albumArtUrl, RivaraArtworkProvider.KIND_LIKED) }
                         ?: RivaraArtworkProvider.kindUri(RivaraArtworkProvider.KIND_LIKED),
+                    listStyle = MediaConstants.EXTRAS_VALUE_CONTENT_STYLE_LIST_ITEM
+                )
+            )
+            add(
+                folder(
+                    id = DOWNLOADED,
+                    title = "Downloads",
+                    subtitle = "$dlCount ${if (dlCount == 1) "song" else "songs"} ready offline",
+                    type = MediaMetadata.MEDIA_TYPE_FOLDER_ALBUMS,
+                    artworkUri = RivaraArtworkProvider.kindUri(RivaraArtworkProvider.KIND_DOWNLOADS),
                     listStyle = MediaConstants.EXTRAS_VALUE_CONTENT_STYLE_LIST_ITEM
                 )
             )
@@ -138,16 +170,6 @@ class MediaLibraryTree(
                     )
                 )
             }
-            add(
-                folder(
-                    id = DOWNLOADED,
-                    title = "Offline Downloads",
-                    subtitle = "$dlCount ${if (dlCount == 1) "song" else "songs"} ready offline",
-                    type = MediaMetadata.MEDIA_TYPE_FOLDER_ALBUMS,
-                    artworkUri = RivaraArtworkProvider.kindUri(RivaraArtworkProvider.KIND_DOWNLOADS),
-                    listStyle = MediaConstants.EXTRAS_VALUE_CONTENT_STYLE_LIST_ITEM
-                )
-            )
             if (isOnline && shows.shows.value.isNotEmpty()) {
                 add(
                     folder(
@@ -192,20 +214,23 @@ class MediaLibraryTree(
             if (items.isEmpty()) {
                 emptyList()
             } else {
-                items.take(200).mapIndexed { idx, song ->
-                    val prefix = if (idx == activeIdx) "▶ " else ""
+                val window = sliceQueueWindow(items, activeIdx)
+                window.items.map { (absIdx, song) ->
+                    val prefix = if (absIdx == activeIdx) "▶ " else ""
+                    val group = when {
+                        absIdx < activeIdx -> "Played"
+                        absIdx == activeIdx -> "Now Playing"
+                        else -> "Up Next"
+                    }
                     val extras = Bundle().apply {
                         if (downloads.isDownloaded(song.videoId)) {
                             putLong(MediaConstants.EXTRAS_KEY_DOWNLOAD_STATUS, MediaConstants.EXTRAS_VALUE_STATUS_DOWNLOADED)
                         }
-                        putString(
-                            MediaConstants.EXTRAS_KEY_CONTENT_STYLE_GROUP_TITLE,
-                            if (idx == activeIdx) "Now Playing" else "Up Next"
-                        )
+                        putString(MediaConstants.EXTRAS_KEY_CONTENT_STYLE_GROUP_TITLE, group)
                     }
                     val base = TrackMediaItems.toMediaItem(song, extras)
                     base.buildUpon()
-                        .setMediaId("$QUEUE_ITEM_PREFIX$idx$SEPARATOR${song.videoId}")
+                        .setMediaId("$QUEUE_ITEM_PREFIX$absIdx$SEPARATOR${song.videoId}")
                         .setMediaMetadata(
                             base.mediaMetadata.buildUpon()
                                 .setTitle("$prefix${song.title}")
@@ -290,8 +315,59 @@ class MediaLibraryTree(
         else -> loadedLists[parentId]?.let { playable(parentId, it, includeShuffle = it.size > 1) } ?: emptyList()
     }
 
+    private fun buildHomeItems(onlineRecs: List<SongInfo>): List<MediaItem> {
+        val isOnline = NetworkStatus.isOnline(context)
+        val (qSongs, qIndex) = queueProvider()
+        val downloadedIds = downloads.downloadedSongs.value.mapTo(HashSet()) { it.videoId }
+        val continueList = buildList {
+            qSongs.getOrNull(qIndex)?.let { add(it) }
+            qSongs.drop(qIndex + 1).take(3).forEach { add(it) }
+        }.filter { isOnline || it.videoId in downloadedIds }.distinctBy { it.videoId }
+
+        val recent = recentSongs()
+            .filter { isOnline || it.videoId in downloadedIds }
+            .filterNot { s -> continueList.any { it.videoId == s.videoId } }
+            .take(8)
+
+        val recommended = (onlineRecs.ifEmpty {
+            playlists.likedSongs.value +
+                downloads.downloadedSongs.value.map { it.toSongInfo() } +
+                playlists.playlists.value.flatMap { it.songs }
+        })
+            .filter { isOnline || it.videoId in downloadedIds }
+            .filterNot { s -> continueList.any { it.videoId == s.videoId } || recent.any { it.videoId == s.videoId } }
+            .distinctBy { it.videoId }
+            .take(10)
+
+        val combined = (continueList + recent + recommended).distinctBy { it.videoId }
+        if (combined.isNotEmpty()) loadedLists[HOME] = combined
+
+        return buildList {
+            continueList.forEach { add(playableItem(HOME, it, groupTitle = "Continue Listening")) }
+            recent.forEach { add(playableItem(HOME, it, groupTitle = "Recently Played")) }
+            recommended.forEach { add(playableItem(HOME, it, groupTitle = "Recommended For You")) }
+        }
+    }
+
     suspend fun childrenAsync(parentId: String): List<MediaItem> {
         if (!isAsyncFolder(parentId)) return childrenSync(parentId)
+        if (parentId == HOME) {
+            val isOnline = NetworkStatus.isOnline(context)
+            val recs = if (isOnline) {
+                val seed = queueProvider().first.getOrNull(queueProvider().second)
+                    ?: recentSongs().firstOrNull()
+                    ?: playlists.likedSongs.value.firstOrNull()
+                if (seed != null) {
+                    kotlinx.coroutines.withTimeoutOrNull(1_800L) {
+                        runCatching {
+                            com.example.musicapp.data.recommend.RecommendationEngine.getInstance(context)
+                                .radioContinuation(listOf(seed), setOf(seed.videoId), 12)
+                        }.getOrDefault(emptyList())
+                    }.orEmpty()
+                } else emptyList()
+            } else emptyList()
+            return buildHomeItems(recs)
+        }
         val songs: List<SongInfo> = when {
             parentId.startsWith(SHOW_PREFIX) -> {
                 val showId = parentId.removePrefix(SHOW_PREFIX)
@@ -333,7 +409,7 @@ class MediaLibraryTree(
             .let { list -> if (onlineAvailable) list else list.filter { downloads.isDownloaded(it.videoId) } }
 
         val online = if (onlineAvailable) {
-            kotlinx.coroutines.withTimeoutOrNull(2_000L) {
+            kotlinx.coroutines.withTimeoutOrNull(3_200L) {
                 runCatching { DefaultDataRepository(context).searchSongs(clean) }.getOrDefault(emptyList())
             }.orEmpty()
         } else emptyList()
@@ -542,6 +618,7 @@ class MediaLibraryTree(
 
     companion object {
         const val ROOT = "root"
+        const val HOME = "home"
         const val RECENT_ROOT = "recent_root"
         const val QUEUE = "queue"
         const val LIBRARY = "library"
@@ -558,5 +635,30 @@ class MediaLibraryTree(
         const val SHUFFLE_PREFIX = "shuffle:"
         const val QUEUE_ITEM_PREFIX = "qidx:"
         private const val SEPARATOR = "|"
+
+        /**
+         * Exposes a centered sliding window (~3 previous, current, ~18 next) around [activeIndex]
+         * so Android Auto displays the current queue context even when driving limits scroll depth.
+         */
+        fun sliceQueueWindow(
+            songs: List<SongInfo>,
+            activeIndex: Int,
+            prevCount: Int = 3,
+            nextCount: Int = 18
+        ): QueueWindowSlice {
+            if (songs.isEmpty()) {
+                return QueueWindowSlice(startIndex = 0, activeWindowIndex = 0, activeQueueItemId = 0L, items = emptyList())
+            }
+            val safeActive = activeIndex.coerceIn(0, songs.lastIndex)
+            val start = (safeActive - prevCount.coerceAtLeast(0)).coerceAtLeast(0)
+            val endExclusive = (safeActive + 1 + nextCount.coerceAtLeast(0)).coerceAtMost(songs.size)
+            val indexed = (start until endExclusive).map { idx -> IndexedValue(idx, songs[idx]) }
+            return QueueWindowSlice(
+                startIndex = start,
+                activeWindowIndex = safeActive - start,
+                activeQueueItemId = safeActive.toLong(),
+                items = indexed
+            )
+        }
     }
 }

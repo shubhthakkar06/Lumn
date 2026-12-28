@@ -35,6 +35,7 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import kotlin.math.PI
 import kotlin.math.sin
@@ -53,7 +54,9 @@ fun WavyPlayerSlider(
     onSeek: (Long) -> Unit,
     modifier: Modifier = Modifier,
     activeColor: Color = Color(0xFFB565F5),
-    inactiveColor: Color = Color(0x33FFFFFF)
+    inactiveColor: Color = Color(0x33FFFFFF),
+    timeTextColor: Color = Color(0xFFA0A0A0),
+    thumbRingColor: Color = Color.White
 ) {
     val density = LocalDensity.current
     var isDragging by remember { mutableStateOf(false) }
@@ -96,7 +99,8 @@ fun WavyPlayerSlider(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(34.dp)
+                .height(48.dp)
+                .testTag("seekbar_touch_area")
                 .pointerInput(totalDurationMs) {
                     detectTapGestures { offset ->
                         if (size.width > 0 && totalDurationMs > 0) {
@@ -199,7 +203,7 @@ fun WavyPlayerSlider(
                     )
                 }
                 drawCircle(
-                    color = Color.White,
+                    color = thumbRingColor,
                     radius = thumbRadius,
                     center = thumbCenter
                 )
@@ -211,22 +215,20 @@ fun WavyPlayerSlider(
             }
         }
 
-        // Timestamp row
+        // Timestamp row aligned flush to bar ends
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 4.dp),
+            modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Text(
                 text = formatDuration(displayPositionMs),
                 style = MaterialTheme.typography.bodySmall,
-                color = Color(0xFFA0A0A0)
+                color = timeTextColor
             )
             Text(
                 text = formatDuration(totalDurationMs),
                 style = MaterialTheme.typography.bodySmall,
-                color = Color(0xFFA0A0A0)
+                color = timeTextColor
             )
         }
     }

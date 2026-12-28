@@ -101,4 +101,39 @@ class SpotifyImportTest {
         val resolvedArt = trackWithoutArt.albumArtUrl.ifBlank { cover }
         assertEquals(cover, resolvedArt)
     }
+
+    @Test
+    fun testMultiArtistSpotifyImportPreservesFullArtistCreditsIncludingAlanWalker() {
+        val ytMatch = SongInfo(
+            videoId = "yt_ignite_1",
+            title = "Ignite (feat. Seungri)",
+            artist = "K-391",
+            albumArtUrl = "https://yt.example/ignite.jpg",
+            durationSeconds = 211L
+        )
+        val track = SpotifyImportedTrack(
+            id = "sp_ignite",
+            title = "Ignite",
+            artists = "K-391, Alan Walker, Julie Bergan, SEUNGRI",
+            albumArtUrl = "https://i.scdn.co/image/ignite.jpg",
+            durationSeconds = 210L,
+            resolvedSong = ytMatch,
+            matchAttempted = true
+        )
+        val matched = SpotifyTrackMatcher.bestMatch(track, listOf(ytMatch))
+        assertNotNull(matched)
+
+        val converted = PlaylistImportManager.toSongs(
+            SpotifyImportedPlaylist(
+                id = "pl_1",
+                name = "EDM",
+                spotifyUrl = "https://open.spotify.com/playlist/pl_1",
+                tracks = listOf(track)
+            )
+        )
+        assertEquals(1, converted.size)
+        assertEquals("yt_ignite_1", converted.first().videoId)
+        assertEquals("Ignite", converted.first().title)
+        assertEquals("K-391, Alan Walker, Julie Bergan, SEUNGRI", converted.first().artist)
+    }
 }

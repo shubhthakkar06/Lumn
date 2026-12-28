@@ -50,6 +50,7 @@ fun SettingsScreen(
     val themeAccent = remember(appTheme) { AppThemeHelper.getThemeAccent(appTheme) }
 
     val autoplay by settingsManager.autoplay.collectAsStateWithLifecycle()
+    val useBarcodeSeekbar by settingsManager.useBarcodeSeekbar.collectAsStateWithLifecycle()
     val discovery by settingsManager.discoveryLevel.collectAsStateWithLifecycle()
     val crossfade by settingsManager.crossfadeSeconds.collectAsStateWithLifecycle()
     val streamingQuality by settingsManager.streamingQuality.collectAsStateWithLifecycle()
@@ -283,7 +284,7 @@ fun SettingsScreen(
                 SettingRow(
                     icon = Icons.Default.VolumeUp,
                     title = "Playback",
-                    subtitle = "Autoplay • Discovery • Fade between songs",
+                    subtitle = "Autoplay • Player seekbar (${if (useBarcodeSeekbar) "Wave Code" else "Wavy"}) • Discovery • Fade",
                     onClick = { activeCategorySheet = "Playback" }
                 )
                 SettingRow(
@@ -435,6 +436,46 @@ fun SettingsScreen(
                             Text("Playback Preferences", style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold), color = Color.White)
                             Spacer(modifier = Modifier.height(16.dp))
                             SwitchRow("Autoplay similar songs when your music ends", autoplay) { settingsManager.setAutoplay(it) }
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Text("Player scrubber style", color = Color.White, fontWeight = FontWeight.SemiBold)
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                listOf(
+                                    false to ("Wavy" to "Smooth animated waveform line"),
+                                    true to ("Wave Code" to "Unique scannable song bars")
+                                ).forEach { (isCode, meta) ->
+                                    val selected = useBarcodeSeekbar == isCode
+                                    Column(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(if (selected) Color(0x2600F59B) else Color(0xFF1A2233))
+                                            .border(
+                                                1.5.dp,
+                                                if (selected) Color(0xFF00F59B) else Color(0xFF2B354B),
+                                                RoundedCornerShape(12.dp)
+                                            )
+                                            .clickable { settingsManager.setUseBarcodeSeekbar(isCode) }
+                                            .padding(horizontal = 12.dp, vertical = 10.dp)
+                                    ) {
+                                        Text(
+                                            text = meta.first,
+                                            color = if (selected) Color(0xFF00F59B) else Color.White,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 14.sp
+                                        )
+                                        Spacer(modifier = Modifier.height(2.dp))
+                                        Text(
+                                            text = meta.second,
+                                            color = Color(0xFF94A3B8),
+                                            fontSize = 11.sp
+                                        )
+                                    }
+                                }
+                            }
                             Text(
                                 "Discovery: " + when {
                                     discovery < 25 -> "Stick to what I know"

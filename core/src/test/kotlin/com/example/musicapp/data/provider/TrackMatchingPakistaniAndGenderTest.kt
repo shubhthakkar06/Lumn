@@ -97,4 +97,22 @@ class TrackMatchingPakistaniAndGenderTest {
         val out = SearchResultDeduplicator.deduplicate(listOf(male, female))
         assertEquals(2, out.size)
     }
+
+    @Test
+    fun multiArtistCollaborationMatchesWhenCandidateCreditsPrimaryArtistOnly() {
+        val ytIgnite = SongInfo(
+            videoId = "yt_ignite",
+            title = "Ignite (feat. Seungri)",
+            artist = "K-391",
+            albumArtUrl = "",
+            durationSeconds = 211L
+        )
+        val score = TrackMatching.confidence(
+            queryTitle = "Ignite",
+            queryArtist = "K-391, Alan Walker, Julie Bergan, SEUNGRI",
+            queryDurationSeconds = 210L,
+            candidate = ytIgnite
+        )
+        assertTrue("Expected multi-artist collab score >= 0.76, was $score", score >= TrackMatching.MIN_CONFIDENCE)
+    }
 }

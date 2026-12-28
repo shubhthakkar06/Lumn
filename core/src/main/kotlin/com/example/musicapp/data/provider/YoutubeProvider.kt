@@ -1,5 +1,6 @@
 package com.example.musicapp.data.provider
 
+import com.example.musicapp.data.network.LatencyTelemetry
 import com.example.musicapp.data.network.OkHttpDownloader
 import com.example.musicapp.data.network.SongInfo
 import com.example.musicapp.data.network.YouTubeVideoIdParser
@@ -35,44 +36,80 @@ class YoutubeProvider : MusicProvider {
     }
 
     override suspend fun search(query: String): List<SongInfo> = withContext(Dispatchers.IO) {
-        // YouTube Music's own search gives full artist credits, album and play counts in ~300ms.
-        // Avoid slow HTML scraping fallback unless YouTubeMusic itself failed with an exception.
-        val music = runCatching { com.example.musicapp.data.catalog.YouTubeMusic.searchSongs(query) }
-        if (music.isSuccess) return@withContext music.getOrDefault(emptyList())
-        val results = mutableListOf<SongInfo>()
-        try {
-            val searchExtractor = ServiceList.YouTube.getSearchExtractor(
-                query,
-                listOf(org.schabi.newpipe.extractor.services.youtube.linkHandler.YoutubeSearchQueryHandlerFactory.MUSIC_SONGS),
-                null
+        val startMs = System.currentTimeMillis()
+        // YouTube Music's own search gives full artist credits, album and play counts cleanly.
+        // Fall back to NewPipe extraction if YouTubeMusic returned empty or failed.
+        val music = runCatching { com.example.musicapp.data.catalog.YouTubeMusic.searchSongs(query) }.getOrNull()
+        if (!music.isNullOrEmpty()) {
+            LatencyTelemetry.recordProvider(
+                LatencyTelemetry.ProviderEvent(
+                    provider = name,
+                    operation = "search",
+                    target = query,
+                    elapsedMs = System.currentTimeMillis() - startMs,
+                    success = true,
+                    itemCount = music.size
+                )
             )
-            searchExtractor.fetchPage()
-            for (item in searchExtractor.initialPage.items) {
-                if (item is StreamInfoItem) {
-                    val videoId = YouTubeVideoIdParser.parse(item.url) ?: continue
-                    val bestThumb = item.thumbnails.maxByOrNull { it.height * it.width }?.url
-                        ?: item.thumbnails.lastOrNull()?.url
-                        ?: "https://i.ytimg.com/vi/${videoId}/hqdefault.jpg"
-                    val highResArt = when {
-                        bestThumb.contains("googleusercontent.com") -> bestThumb.replace(Regex("=w\\d+-h\\d+.*"), "=w544-h544-l90-rj")
-                        bestThumb.contains("ytimg.com") -> "https://i.ytimg.com/vi/${videoId}/hqdefault.jpg"
-                        else -> bestThumb
+            return@withContext music
+        }
+        val results = mutableListOf<SongInfo>()
+        var err: String? = null
+        try {
+            // Fall back to standard www.youtube.com VIDEOS search (independent endpoint from music.youtube.com 403s)
+            val fallbackHits = kotlinx.coroutines.withTimeoutOrNull(2_600L) {
+                val searchExtractor = ServiceList.YouTube.getSearchExtractor(
+                    query,
+                    listOf(org.schabi.newpipe.extractor.services.youtube.linkHandler.YoutubeSearchQueryHandlerFactory.VIDEOS),
+                    null
+                )
+                searchExtractor.fetchPage()
+                buildList {
+                    for (item in searchExtractor.initialPage.items.take(12)) {
+                        if (item is StreamInfoItem) {
+                            val videoId = YouTubeVideoIdParser.parse(item.url) ?: continue
+                            val bestThumb = item.thumbnails.maxByOrNull { it.height * it.width }?.url
+                                ?: item.thumbnails.lastOrNull()?.url
+                                ?: "https://i.ytimg.com/vi/${videoId}/hqdefault.jpg"
+                            val highResArt = when {
+                                bestThumb.contains("googleusercontent.com") -> bestThumb.replace(Regex("=w\\d+-h\\d+.*"), "=w544-h544-l90-rj")
+                                bestThumb.contains("ytimg.com") -> "https://i.ytimg.com/vi/${videoId}/hqdefault.jpg"
+                                else -> bestThumb
+                            }
+                            add(
+                                SongInfo(
+                                    videoId = videoId,
+                                    title = item.name,
+                                    artist = item.uploaderName,
+                                    albumArtUrl = highResArt,
+                                    audioStreamUrl = null,
+                                    durationSeconds = item.duration.coerceAtLeast(0L)
+                                )
+                            )
+                        }
                     }
-                    results.add(
-                        SongInfo(
-                            videoId = videoId,
-                            title = item.name,
-                            artist = item.uploaderName,
-                            albumArtUrl = highResArt,
-                            audioStreamUrl = null,
-                            durationSeconds = item.duration.coerceAtLeast(0L)
-                        )
-                    )
                 }
             }
+            if (fallbackHits != null) {
+                results.addAll(fallbackHits)
+                if (results.isEmpty()) err = "empty_newpipe_search"
+            } else {
+                err = "newpipe_search_timeout"
+            }
         } catch (e: Exception) {
-            e.printStackTrace()
+            err = "${e.javaClass.simpleName}:${e.message}"
         }
+        LatencyTelemetry.recordProvider(
+            LatencyTelemetry.ProviderEvent(
+                provider = name,
+                operation = "search_newpipe_fallback",
+                target = query,
+                elapsedMs = System.currentTimeMillis() - startMs,
+                success = results.isNotEmpty(),
+                itemCount = results.size,
+                errorReason = if (results.isEmpty()) err else null
+            )
+        )
         results
     }
 
@@ -96,6 +133,13 @@ class YoutubeProvider : MusicProvider {
     }.getOrDefault(false)
 
     private fun extractStream(vid: String, quality: StreamQuality = StreamQuality.HIGH): Pair<String, Int>? {
+        // Fast single-request InnerTube /player lookup (~280-400ms instead of NewPipe's 4.5s 7-request fetchPage).
+        runCatching {
+            com.example.musicapp.data.catalog.YouTubeMusic.directPlayerAudioStream(vid, quality.kbps)
+        }.getOrNull()?.let { return it }
+
+        val startMs = System.currentTimeMillis()
+        var lastError: String? = null
         for (attempt in 0..1) {
             try {
                 val streamExtractor = ServiceList.YouTube.getStreamExtractor("https://www.youtube.com/watch?v=$vid")
@@ -121,27 +165,18 @@ class YoutubeProvider : MusicProvider {
                     under + over + unknown
                 }
 
-                // Probe top candidates in parallel (max 1.4s total instead of sequential 4x probes)
-                val top = ranked.take(3).mapNotNull { cand -> cand.content?.takeIf { it.isNotBlank() }?.let { cand to it } }
-                if (top.size == 1) {
-                    val (cand, url) = top[0]
+                // Fast path: pick the highest-ranked progressive stream without adding a 1.4s blocking HEAD/Range probe.
+                // PlaybackService handles 403/timeout recovery automatically if a CDN edge rejects a stream.
+                val top = ranked.mapNotNull { cand -> cand.content?.takeIf { it.isNotBlank() }?.let { cand to it } }
+                val primary = top.firstOrNull()
+                if (primary != null) {
+                    val (cand, url) = primary
                     val kbps = cand.averageBitrate.takeIf { it in 1..2_000 }
                         ?: (cand.bitrate / 1000).takeIf { it > 0 } ?: 128
+                    LatencyTelemetry.recordProvider(
+                        LatencyTelemetry.ProviderEvent(name, "extract_stream", vid, System.currentTimeMillis() - startMs, null, true, 1)
+                    )
                     return url to kbps.coerceAtLeast(64)
-                } else if (top.isNotEmpty()) {
-                    val passed = runBlocking {
-                        coroutineScope {
-                            top.map { (cand, url) ->
-                                async(Dispatchers.IO) { cand to (url to probeAudioUrl(url)) }
-                            }.map { it.await() }
-                        }
-                    }.firstOrNull { it.second.second }
-                    if (passed != null) {
-                        val cand = passed.first
-                        val kbps = cand.averageBitrate.takeIf { it in 1..2_000 }
-                            ?: (cand.bitrate / 1000).takeIf { it > 0 } ?: 128
-                        return passed.second.first to kbps.coerceAtLeast(64)
-                    }
                 }
 
                 val fallbackUrl = ranked.firstNotNullOfOrNull { stream ->
@@ -150,16 +185,32 @@ class YoutubeProvider : MusicProvider {
                         url to kbps.coerceAtLeast(64)
                     }
                 }
-                if (fallbackUrl != null) return fallbackUrl
+                if (fallbackUrl != null) {
+                    LatencyTelemetry.recordProvider(
+                        LatencyTelemetry.ProviderEvent(name, "extract_stream", vid, System.currentTimeMillis() - startMs, null, true, 1, lastError)
+                    )
+                    return fallbackUrl
+                }
                 val vUrl = streamExtractor.videoStreams.firstOrNull { !it.content.isNullOrBlank() }?.content
-                if (vUrl != null) return vUrl to 128
-                return null
-            } catch (_: org.schabi.newpipe.extractor.exceptions.ContentNotAvailableException) {
-                return null
-            } catch (_: Exception) {
-                if (attempt == 1) return null
+                if (vUrl != null) {
+                    LatencyTelemetry.recordProvider(
+                        LatencyTelemetry.ProviderEvent(name, "extract_stream", vid, System.currentTimeMillis() - startMs, null, true, 1, "video_fallback")
+                    )
+                    return vUrl to 128
+                }
+                lastError = "no_audio_or_video_streams"
+                break
+            } catch (e: org.schabi.newpipe.extractor.exceptions.ContentNotAvailableException) {
+                lastError = "ContentNotAvailable:${e.message}"
+                break
+            } catch (e: Exception) {
+                lastError = "${e.javaClass.simpleName}:${e.message}"
+                if (attempt == 1) break
             }
         }
+        LatencyTelemetry.recordProvider(
+            LatencyTelemetry.ProviderEvent(name, "extract_stream", vid, System.currentTimeMillis() - startMs, null, false, 0, lastError ?: "unknown")
+        )
         return null
     }
 
@@ -170,10 +221,14 @@ class YoutubeProvider : MusicProvider {
         durationSeconds: Long,
         quality: StreamQuality
     ): StreamResult = withContext(Dispatchers.IO) {
+        val resolveStartMs = System.currentTimeMillis()
         val cacheKey = "$trackRef@${quality.name}"
         // 1. Direct memory cache check (45m TTL so expired CDN links never cause 403/404)
         memoryStreamCache[cacheKey]?.let { cached ->
             if (System.currentTimeMillis() < cached.expiresAtMs) {
+                LatencyTelemetry.recordProvider(
+                    LatencyTelemetry.ProviderEvent(name, "resolve_stream", "$trackRef|${title.orEmpty()}", System.currentTimeMillis() - resolveStartMs, null, true, 1, "cache_hit")
+                )
                 return@withContext StreamResult.Success(
                     streamUrl = cached.url,
                     providerName = name,
@@ -192,40 +247,33 @@ class YoutubeProvider : MusicProvider {
 
         // 3. Try direct videoId extraction first
         var stream = if (!ytVideoId.isNullOrBlank()) extractStream(ytVideoId, quality) else null
+        var failureNote: String? = if (!ytVideoId.isNullOrBlank() && stream == null) "direct_extract_failed" else null
 
-        // 4. If direct extraction failed (or non-YouTube trackRef such as spotify_/saavn_), search YouTube Music
+        // 4. If direct extraction failed (or non-YouTube trackRef such as spotify_/saavn_), search YouTube across variants
         if (stream == null && (!title.isNullOrBlank() || !artist.isNullOrBlank())) {
-            val primaryArtist = artist?.split(",", "&", "feat.", "ft.", " with ")?.firstOrNull()?.trim()
-            val queries = listOfNotNull(
-                listOfNotNull(title, artist).joinToString(" ").takeIf { it.isNotBlank() },
-                listOfNotNull(title, primaryArtist).joinToString(" ").takeIf { it.isNotBlank() }
-            ).distinct()
-            val wantedTitle = TrackMatching.normalize(title.orEmpty())
-            val wantedArtist = TrackMatching.normalize(artist.orEmpty())
+            val queries = TrackMatching.queryVariants(title, artist).take(3)
+            var candidateCount = 0
+            var keptCount = 0
             outer@ for (q in queries) {
                 try {
-                    val searchResults = search(q)
+                    val searchResults = kotlinx.coroutines.withTimeoutOrNull(2_600L) { search(q) }.orEmpty()
+                    candidateCount += searchResults.size
                     val topMatches = searchResults
                         .asSequence()
                         .filter { it.videoId != ytVideoId }
-                        .filter { cand ->
-                            TrackMatching.normalize(artist.orEmpty()).isBlank() ||
-                                !TrackMatching.hasConflictingPerformerSegment(artist.orEmpty(), cand.artist)
-                        }
                         .map { candidate ->
-                            candidate to titleMatch(
-                                wantedTitle,
-                                TrackMatching.normalize(candidate.title),
-                                wantedArtist,
-                                TrackMatching.normalize(candidate.artist),
+                            candidate to TrackMatching.confidence(
+                                title.orEmpty(),
+                                artist.orEmpty(),
                                 durationSeconds,
-                                candidate.durationSeconds
+                                candidate
                             )
                         }
-                        .filter { (_, score) -> score >= 0.75 }
+                        .filter { (_, score) -> score >= 0.74 }
                         .sortedByDescending { it.second }
                         .take(3)
                         .toList()
+                    keptCount += topMatches.size
                     for ((match, _) in topMatches) {
                         val extracted = extractStream(match.videoId, quality)
                         if (extracted != null) {
@@ -235,8 +283,13 @@ class YoutubeProvider : MusicProvider {
                         }
                     }
                 } catch (e: Exception) {
-                    e.printStackTrace()
+                    failureNote = "search_err:${e.javaClass.simpleName}"
                 }
+            }
+            if (stream == null) {
+                failureNote = if (candidateCount == 0) "yt_search_empty"
+                else if (keptCount == 0) "filtered_all_${candidateCount}_candidates"
+                else "extract_failed_${keptCount}_candidates"
             }
         }
 
@@ -244,6 +297,9 @@ class YoutubeProvider : MusicProvider {
             val entry = CachedStreamUrl(stream.first, stream.second, System.currentTimeMillis() + 45 * 60 * 1000L)
             memoryStreamCache[cacheKey] = entry
             ytVideoId?.let { memoryStreamCache["$it@${quality.name}"] = entry }
+            LatencyTelemetry.recordProvider(
+                LatencyTelemetry.ProviderEvent(name, "resolve_stream", "$trackRef|${title.orEmpty()}", System.currentTimeMillis() - resolveStartMs, null, true, 1)
+            )
             return@withContext StreamResult.Success(
                 streamUrl = stream.first,
                 providerName = name,
@@ -251,52 +307,14 @@ class YoutubeProvider : MusicProvider {
             )
         }
 
-        StreamResult.Failure("No stream found on YouTube for $trackRef", canRetryWithOtherProvider = true)
+        val reason = failureNote ?: "No stream found on YouTube for $trackRef"
+        LatencyTelemetry.recordProvider(
+            LatencyTelemetry.ProviderEvent(name, "resolve_stream", "$trackRef|${title.orEmpty()}", System.currentTimeMillis() - resolveStartMs, null, false, 0, reason)
+        )
+        StreamResult.Failure("No stream found on YouTube for $trackRef ($reason)", canRetryWithOtherProvider = true)
     }
 
     override fun invalidateStreamCache(trackRef: String, title: String?, artist: String?) {
         memoryStreamCache.keys.removeIf { it.startsWith("$trackRef@") }
-    }
-
-    private fun titleMatch(wantedTitle: String, actualTitle: String, wantedArtist: String, actualArtist: String, wantedDuration: Long, actualDuration: Long): Double {
-        if (wantedTitle.isBlank() || actualTitle.isBlank()) return 0.0
-        val titleScore = when {
-            wantedTitle == actualTitle -> 1.0
-            actualTitle.replace(" ", "") == wantedTitle.replace(" ", "") -> 0.96
-            actualTitle.contains(wantedTitle) || wantedTitle.contains(actualTitle) -> 0.88
-            else -> {
-                val wanted = wantedTitle.split(Regex("\\s+")).filter { it.length > 1 }
-                val actual = actualTitle.split(Regex("\\s+")).filter { it.length > 1 }
-                if (wanted.isEmpty() || actual.isEmpty()) 0.0
-                else wanted.count { token ->
-                    actual.any { cand -> TrackMatching.tokenMatches(token, cand) }
-                }.toDouble() / wanted.size
-            }
-        }
-        val artistScore = if (wantedArtist.isBlank()) 0.5 else {
-            val tokens = wantedArtist.split(Regex("\\s+")).filter { it.length > 1 }
-            val actual = actualArtist.split(Regex("\\s+")).filter { it.length > 1 }
-            if (actualArtist.contains(wantedArtist)) 1.0
-            else if (tokens.isEmpty() || actual.isEmpty()) 0.0
-            else tokens.count { token ->
-                actual.any { cand -> TrackMatching.tokenMatches(token, cand) }
-            }.toDouble() / tokens.size
-        }
-        if (wantedArtist.isNotBlank() && artistScore < 0.45) return 0.0
-        val versionWords = listOf(
-            "live", "remix", "slowed", "reverb", "acoustic", "instrumental", "karaoke",
-            "cover", "sped", "lofi", "garba", "unplugged", "female", "male", "duet", "jhankar", "salman", "reprise"
-        )
-        if (versionWords.any { word ->
-                val re = Regex("\\b${Regex.escape(word)}\\b")
-                re.containsMatchIn(actualTitle) != re.containsMatchIn(wantedTitle)
-            }
-        ) return 0.0
-        val durationScore = if (wantedDuration > 0L && actualDuration > 0L) {
-            val difference = kotlin.math.abs(wantedDuration - actualDuration)
-            if (difference > maxOf(22L, (wantedDuration * 0.18).toLong())) return 0.0
-            1.0 - difference.toDouble() / maxOf(wantedDuration, actualDuration)
-        } else 0.72
-        return titleScore * 0.62 + artistScore * 0.28 + durationScore * 0.10
     }
 }

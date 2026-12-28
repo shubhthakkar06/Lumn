@@ -12,23 +12,15 @@ import kotlin.math.sqrt
 
 /**
  * Rivara's studio-grade mastering DSP chain running in 32-bit floating-point PCM inside
- * ExoPlayer's audio pipeline with 64-bit Double IIR filter accumulators and an STFT lookahead
- * 5-stem 3D trajectory spatializer ([SpatialStemEngine]):
+ * ExoPlayer's audio pipeline with 64-bit Double IIR filter accumulators:
  *
  *  1. Tone + De-Mud: 68 Hz sub-bass shelf, 260 Hz low-mid mud cleanup, 3 kHz vocal presence, 10.5 kHz air.
  *  2. Clarity: phase-coherent > 2.8 kHz micro-transient detail & clean harmonic sheen.
- *  3. Pre-Processed 5-Stem 3D Trajectory Engine (when [DspParams.room3d] > 0):
- *     - Separates Bass, Drums, Lead Vocals, Instruments L, and Instruments R over a 7-frame lookahead spectrogram.
- *     - Spawns vocal lines & instrument phrases at rear room corners (e.g. back-right) and glides them forward
- *       toward you using exact frequency-domain ITD, ILD, Blauert pinna front/back cues, and distance air absorption.
- *  4. Width & Bauer Binaural Crossfeed: bass-locked M/S spread + 0.26 ms / 1.8 kHz headphone out-of-head cue.
- *  5. Space: multi-tap early reflections (fed by distance-weighted stems when 3D room is active) + hall reverb.
- *  6. Punch, Sound Check & -1.0 dBTP True-Peak Limiter + soft clip.
+ *  3. Width & Bauer Binaural Crossfeed: bass-locked M/S spread + 0.26 ms / 1.8 kHz headphone out-of-head cue.
+ *  4. Space: multi-tap early reflections + Schroeder hall reverb.
+ *  5. Punch, Sound Check & -1.0 dBTP True-Peak Limiter + soft clip.
  */
-class CinematicDsp(
-    sampleRate: Int,
-    onSpatialTelemetry: ((SpatialStageSnapshot) -> Unit)? = null
-) {
+class CinematicDsp(sampleRate: Int) {
     var sampleRate: Int = sampleRate
         private set
 
@@ -45,10 +37,6 @@ class CinematicDsp(
     private val presL = Biquad(); private val presR = Biquad()
     private val trebL = Biquad(); private val trebR = Biquad()
     private val airHpL = Biquad(); private val airHpR = Biquad()
-    // Pre-processed STFT 5-stem separator & dynamic 3D room trajectory engine.
-    private val stemEngine = SpatialStemEngine(sampleRate).apply { telemetryListener = onSpatialTelemetry }
-    private val stemOut = FloatArray(3)
-    private var wasStemActive = false
     // Side-channel high-pass for bass-safe widening.
     private val sideHp = Biquad()
     // Bauer binaural crossfeed: ITD delay + ILD head-shadow low-pass.
@@ -78,7 +66,6 @@ class CinematicDsp(
     // Smoothed scalar parameters.
     private var gWidth = 0f; private var gCross = 0f; private var gEr = 0f; private var gRev = 0f
     private var gPunch = 0f; private var gMakeup = 1f; private var gWet = 0f; private var gClarity = 0f
-    private var gRoom3d = 0f
     private var xfDelaySamples = 1
 
     init { configure(sampleRate) }
@@ -100,7 +87,6 @@ class CinematicDsp(
         allpassL = Array(allpassTunings.size) { Allpass((allpassTunings[it] * scale).toInt()) }
         allpassR = Array(allpassTunings.size) { Allpass(((allpassTunings[it] + spread) * scale).toInt()) }
         xfDelaySamples = max(1, (0.26f * sampleRate / 1000f).toInt())
-        stemEngine.configure(sampleRate)
 
         sideHp.highPass(sampleRate, 160f, 0.707f)
         airHpL.highPass(sampleRate, 2800f, 0.707f)
@@ -123,8 +109,6 @@ class CinematicDsp(
             bassL, bassR, mudL, mudR, presL, presR, trebL, trebR,
             airHpL, airHpR, sideHp, revInHp, revInLp
         ).forEach { it.clear() }
-        stemEngine.reset()
-        wasStemActive = false
         xfDelayL.clear(); xfDelayR.clear(); erLine.clear(); preDelay.clear()
         xfLpL.clear(); xfLpR.clear(); erLpL.clear(); erLpR.clear()
         combsL.forEach { it.clear() }; combsR.forEach { it.clear() }
@@ -137,10 +121,7 @@ class CinematicDsp(
         tpR2 = 0f; tpR1 = 0f; tpR0 = 0f
     }
 
-    /** Seeds the 3D stage director uniquely per track so every song plans its own geometry. */
-    fun setTrackSeed(trackKey: String) {
-        stemEngine.setTrackSeed(trackKey)
-    }
+    fun setTrackSeed(@Suppress("UNUSED_PARAMETER") trackKey: String) = Unit
 
     private fun applyTone(p: DspParams) {
         val rate = sampleRate
@@ -172,10 +153,9 @@ class CinematicDsp(
         val tRev = if (active && !externalSpatialActive) p.space * 0.16f else 0f
         val tPunch = if (active) p.punch else 0f
         val tClarity = if (active) p.clarity else 0f
-        val tRoom3d = if (active && !externalSpatialActive) p.room3d else 0f
         val boost = if (active) max(0f, max(p.bassDb, max(p.trebleDb, p.presenceDb))) else 0f
         val tMakeup = if (active) dbToGain(p.loudnessDb - boost * 0.50f) else 1f
-        val tWet = if (active && !externalSpatialActive && (p.space > 0f || p.crossfeed > 0f || p.room3d > 0f)) 1f else 0f
+        val tWet = if (active && !externalSpatialActive && (p.space > 0f || p.crossfeed > 0f)) 1f else 0f
 
         val glide = 1f - exp(-1f / (0.03f * sampleRate))
         val roomFeedback = 0.78f + 0.14f * p.space
@@ -200,7 +180,6 @@ class CinematicDsp(
             gMakeup += (tMakeup - gMakeup) * glide
             gWet += (tWet - gWet) * glide
             gClarity += (tClarity - gClarity) * glide
-            gRoom3d += (tRoom3d - gRoom3d) * glide
 
             var l = buffer[i]
             var r = buffer[i + 1]
@@ -223,45 +202,27 @@ class CinematicDsp(
                 }
             }
 
-            // 3. Pre-processed STFT 5-stem separation & phrase-trajectory 3D placement
-            val stemActive = active && tRoom3d > 0.001f
-            var distanceReverbFeed = 0f
-            if (stemActive) {
-                if (!wasStemActive) {
-                    stemEngine.reset()
-                    wasStemActive = true
-                }
-                stemEngine.processSample(l, r, gRoom3d.coerceIn(0f, 1f), stemOut)
-                l = stemOut[0]
-                r = stemOut[1]
-                distanceReverbFeed = stemOut[2]
-            } else if (wasStemActive) {
-                stemEngine.reset()
-                wasStemActive = false
-                stemEngine.telemetryListener?.invoke(SpatialStageSnapshot(active = false))
-            }
-
-            // 4. Width (reduced cleanly when 3D stems are already placed via HRTF so spatial cues stay crisp)
-            val widthMix = gWidth * (1f - 0.55f * gRoom3d)
+            // 3. Stereo Width (bass-locked M/S spread)
+            val widthMix = gWidth
             val mid = (l + r) * 0.5f
             val side = (l - r) * 0.5f
             val sideWide = side + sideHp.process(side) * widthMix
             l = mid + sideWide
             r = mid - sideWide
 
-            // 5. Bauer binaural crossfeed (scaled down when 3D HRTF already provides ear cues)
-            val crossMix = gCross * (1f - 0.85f * gRoom3d)
+            // 4. Bauer binaural crossfeed
+            val crossMix = gCross
             val fromR = xfLpL.process(xfDelayL.readWrite(r, xfDelaySamples))
             val fromL = xfLpR.process(xfDelayR.readWrite(l, xfDelaySamples))
             val norm = 1f / (1f + crossMix * 0.55f)
             l = (l + fromR * crossMix) * norm
             r = (r + fromL * crossMix) * norm
 
-            // 6. Space: early reflections + hall (receives distance-scaled stems when 3D Room is active)
-            val effectiveEr = max(gEr, gRoom3d * 0.16f)
-            val effectiveRev = max(gRev, gRoom3d * 0.24f)
+            // 5. Space: early reflections + hall reverb
+            val effectiveEr = gEr
+            val effectiveRev = gRev
             if (gWet > 0.0005f && (effectiveEr > 0.0005f || effectiveRev > 0.0005f)) {
-                val spaceSrc = if (stemActive) (l + r) * 0.20f + distanceReverbFeed * 0.80f else (l + r) * 0.5f
+                val spaceSrc = (l + r) * 0.5f
                 erLine.write(spaceSrc)
                 var erL = 0f
                 var erR = 0f
@@ -331,7 +292,7 @@ class CinematicDsp(
             l = softClip(l * limiterGain)
             r = softClip(r * limiterGain)
 
-            if (!active && !externalSpatialActive && gWet < 0.0005f && abs(gMakeup - 1f) < 0.0005f && gWidth < 0.0005f && gCross < 0.0005f && gClarity < 0.0005f && gRoom3d < 0.0005f) {
+            if (!active && !externalSpatialActive && gWet < 0.0005f && abs(gMakeup - 1f) < 0.0005f && gWidth < 0.0005f && gCross < 0.0005f && gClarity < 0.0005f) {
                 l = dryL
                 r = dryR
             }

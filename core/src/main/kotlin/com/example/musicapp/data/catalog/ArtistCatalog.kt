@@ -9,33 +9,30 @@ import kotlinx.coroutines.coroutineScope
  * is completed with the artist's most played YouTube Music songs.
  */
 object ArtistCatalog {
-    private const val MIN_SONGS = 10
-
     suspend fun page(artistName: String, saavnId: String?, fallbackImage: String = ""): ArtistPage? = coroutineScope {
         val name = artistName.trim()
         val saavnJob = async { saavnId?.let { runCatching { SaavnCatalog.artistPage(it) }.getOrNull() } }
-        val youtubeJob = async { runCatching { YouTubeMusic.artistSongs(name) }.getOrDefault(emptyList()) }
+        val youtubeJob = async { runCatching { YouTubeMusic.artistCatalog(name, limit = 35) }.getOrNull() }
         val saavn = saavnJob.await()
         val youtube = youtubeJob.await()
-        // A JioSaavn search can land on a different artist with a similar name.
         val sameArtist = saavn?.takeIf { it.name.equals(name, ignoreCase = true) }
+
+        fun normTitle(t: String): String = t.lowercase().replace(Regex("\\s*\\([^)]*\\)"), "").trim()
+
         when {
-            sameArtist != null && sameArtist.topSongs.size >= MIN_SONGS -> sameArtist
-            sameArtist != null -> {
-                val known = sameArtist.topSongs.map { it.title.lowercase() }.toSet()
-                sameArtist.copy(topSongs = sameArtist.topSongs + youtube.filter { it.title.lowercase() !in known })
+            sameArtist != null && youtube != null -> {
+                val knownSongs = sameArtist.topSongs.mapTo(HashSet()) { normTitle(it.title) }
+                val mergedSongs = sameArtist.topSongs + youtube.topSongs.filter { normTitle(it.title) !in knownSongs }
+                val knownAlbums = sameArtist.albums.mapTo(HashSet()) { normTitle(it.title) }
+                val mergedAlbums = sameArtist.albums + youtube.albums.filter { normTitle(it.title) !in knownAlbums }
+                sameArtist.copy(
+                    imageUrl = sameArtist.imageUrl.ifBlank { youtube.imageUrl.ifBlank { fallbackImage } },
+                    topSongs = mergedSongs,
+                    albums = mergedAlbums
+                )
             }
-            youtube.isNotEmpty() -> ArtistPage(
-                id = "yt:$name",
-                name = name,
-                imageUrl = fallbackImage.ifBlank { youtube.first().albumArtUrl },
-                followerCount = 0,
-                bio = "",
-                verified = false,
-                topSongs = youtube,
-                albums = emptyList(),
-                similar = emptyList()
-            )
+            youtube != null -> youtube.copy(imageUrl = youtube.imageUrl.ifBlank { fallbackImage })
+            sameArtist != null -> sameArtist
             else -> saavn
         }
     }

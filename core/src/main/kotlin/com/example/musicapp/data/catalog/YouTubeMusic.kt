@@ -1,6 +1,8 @@
 package com.example.musicapp.data.catalog
 
+import com.example.musicapp.data.network.LatencyTelemetry
 import com.example.musicapp.data.network.SongInfo
+import com.example.musicapp.data.network.awaitExecute
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -26,7 +28,12 @@ object YouTubeMusic {
     private const val SEARCH_URL = "https://music.youtube.com/youtubei/v1/search?prettyPrint=false"
     private const val NEXT_URL = "https://music.youtube.com/youtubei/v1/next?prettyPrint=false"
     private const val BROWSE_URL = "https://music.youtube.com/youtubei/v1/browse?prettyPrint=false"
-    private const val CLIENT_VERSION = "1.20241127.01.00"
+    private const val PLAYER_URL = "https://youtubei.googleapis.com/youtubei/v1/player?prettyPrint=false"
+    private const val VISITOR_ID_URL = "https://youtubei.googleapis.com/youtubei/v1/visitor_id?prettyPrint=false"
+    private const val CLIENT_VERSION = "1.20250414.01.00"
+    @Volatile private var cachedVisitorData: String? = null
+    @Volatile private var visitorFetchedAtMs: Long = 0L
+    @Volatile private var searchRateLimitedUntilMs: Long = 0L
     /** Search filter "Songs". */
     private const val SONGS_PARAMS = "EgWKAQIIAWoKEAkQBRAKEAMQBA%3D%3D"
     /** Search filter "Artists". */
@@ -60,6 +67,118 @@ object YouTubeMusic {
             .sortedByDescending { it.popularityScore }
             .distinctBy { it.title.lowercase().replace(Regex("\\s*\\(.*?\\)"), "") }
             .take(limit)
+    }
+
+    /**
+     * Fetches the real YouTube Music artist channel page (`UC...` browseId -> Top Songs playlist
+     * `VLOLAK...` + Albums & Singles carousels), falling back to search-based discovery when
+     * no browse channel is available.
+     */
+    suspend fun artistCatalog(artistName: String, limit: Int = 35): ArtistPage? = withContext(Dispatchers.IO) {
+        val clean = artistName.trim()
+        if (clean.isBlank()) return@withContext null
+        val match = runCatching { searchArtists(clean, 5) }.getOrDefault(emptyList())
+            .firstOrNull { it.name.equals(clean, ignoreCase = true) }
+            ?: runCatching { searchArtists(clean, 3) }.getOrDefault(emptyList()).firstOrNull()
+        val browseId = match?.id?.takeIf { it.startsWith("UC") }
+        if (browseId != null) {
+            val root = browseJson(browseId)
+            if (root != null) {
+                val shelves = mutableListOf<JsonObject>()
+                collect(root, "musicShelfRenderer", shelves)
+                val topShelf = shelves.firstOrNull()
+                val fullListId = topShelf?.obj("bottomEndpoint")?.obj("browseEndpoint")?.str("browseId")
+                val topFromPlaylist = if (!fullListId.isNullOrBlank()) {
+                    browseJson(fullListId)?.let { plRoot ->
+                        val plRows = mutableListOf<JsonObject>()
+                        collect(plRoot, "musicResponsiveListItemRenderer", plRows)
+                        plRows.mapNotNull { row ->
+                            parseSong(row)?.let { s -> if (s.artist.isBlank()) s.copy(artist = match.name) else s }
+                        }
+                    }.orEmpty()
+                } else emptyList()
+
+                val inlineRows = mutableListOf<JsonObject>()
+                if (topShelf != null) collect(topShelf, "musicResponsiveListItemRenderer", inlineRows)
+                val topInline = inlineRows.mapNotNull { row ->
+                    parseSong(row)?.let { s -> if (s.artist.isBlank()) s.copy(artist = match.name) else s }
+                }
+
+                val twoRows = mutableListOf<JsonObject>()
+                collect(root, "musicTwoRowItemRenderer", twoRows)
+                val albums = twoRows.mapNotNull(::parseTwoRowAlbum).distinctBy { it.id }.take(16)
+
+                val extraSongs = if ((topFromPlaylist + topInline).size < 12) artistSongs(clean, limit) else emptyList()
+                val mergedSongs = (topFromPlaylist + topInline + extraSongs)
+                    .distinctBy { it.videoId }
+                    .distinctBy { it.title.lowercase().replace(Regex("\\s*\\([^)]*\\)"), "").trim() }
+                    .take(limit)
+
+                if (mergedSongs.isNotEmpty() || albums.isNotEmpty()) {
+                    return@withContext ArtistPage(
+                        id = browseId,
+                        name = match.name,
+                        imageUrl = match.imageUrl.ifBlank { mergedSongs.firstOrNull()?.albumArtUrl.orEmpty() },
+                        followerCount = 0L,
+                        bio = "",
+                        verified = true,
+                        topSongs = mergedSongs,
+                        albums = albums,
+                        similar = emptyList()
+                    )
+                }
+            }
+        }
+        val fallbackSongs = artistSongs(clean, limit)
+        val fallbackAlbums = runCatching { searchAlbums(clean, 10) }.getOrDefault(emptyList())
+        if (fallbackSongs.isEmpty() && fallbackAlbums.isEmpty()) null
+        else ArtistPage(
+            id = "yt:$clean",
+            name = clean,
+            imageUrl = match?.imageUrl.orEmpty().ifBlank { fallbackSongs.firstOrNull()?.albumArtUrl.orEmpty() },
+            followerCount = 0L,
+            bio = "",
+            verified = false,
+            topSongs = fallbackSongs,
+            albums = fallbackAlbums,
+            similar = emptyList()
+        )
+    }
+
+    private fun browseJson(browseId: String): JsonObject? {
+        val body = buildJsonObject {
+            putJsonObject("context") {
+                putJsonObject("client") {
+                    put("clientName", "WEB_REMIX")
+                    put("clientVersion", CLIENT_VERSION)
+                    put("hl", "en")
+                    put("gl", defaultCountry())
+                }
+            }
+            put("browseId", browseId)
+        }.toString()
+        val request = Request.Builder()
+            .url(BROWSE_URL)
+            .header("User-Agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124 Safari/537.36")
+            .header("Origin", "https://music.youtube.com")
+            .header("Referer", "https://music.youtube.com/")
+            .post(body.toRequestBody("application/json".toMediaType()))
+            .build()
+        val text = runCatching {
+            http.newCall(request).execute().use { if (it.isSuccessful) it.body?.string() else null }
+        }.getOrNull() ?: return null
+        return runCatching { json.parseToJsonElement(text) as? JsonObject }.getOrNull()
+    }
+
+    private fun parseTwoRowAlbum(item: JsonObject): AlbumRef? {
+        val bid = item.obj("navigationEndpoint")?.obj("browseEndpoint")?.str("browseId")
+            ?.takeIf { it.startsWith("MPREb_") } ?: return null
+        val title = runsText(item.obj("title")).takeIf { it.isNotBlank() } ?: return null
+        val sub = runsText(item.obj("subtitle"))
+        val year = Regex("\\b(19|20)\\d{2}\\b").find(sub)?.value.orEmpty()
+        val thumb = (item.obj("thumbnailRenderer")?.obj("musicThumbnailRenderer")?.obj("thumbnail")
+            ?.get("thumbnails") as? JsonArray)?.lastOrNull()?.let { (it as? JsonObject)?.str("url") }.orEmpty()
+        return AlbumRef(bid, title, sub, normalizeArt(thumb, ""), year, year)
     }
 
     /** Search filter "Videos" (official music videos, live performances). */
@@ -194,12 +313,13 @@ object YouTubeMusic {
         val glPrimary = defaultCountry()
         val start = System.currentTimeMillis()
         val first = searchOnce(query, params, limit, glPrimary)
-        if (first.isNotEmpty() || glPrimary == "US" || System.currentTimeMillis() - start > 750L) return first
+        if (first.isNotEmpty() || glPrimary == "US" || System.currentTimeMillis() - start > 1_800L) return first
         return searchOnce(query, params, limit, "US")
     }
 
     private suspend fun fetchRows(query: String, params: String, gl: String): List<JsonObject> = withContext(Dispatchers.IO) {
         if (query.isBlank()) return@withContext emptyList()
+        if (System.currentTimeMillis() < searchRateLimitedUntilMs) return@withContext emptyList()
         val body = buildJsonObject {
             putJsonObject("context") {
                 putJsonObject("client") {
@@ -219,17 +339,179 @@ object YouTubeMusic {
             .header("Referer", "https://music.youtube.com/")
             .post(body.toRequestBody("application/json".toMediaType()))
             .build()
+        val startMs = System.currentTimeMillis()
+        var httpCode: Int? = null
+        var err: String? = null
         val text = runCatching {
-            http.newCall(request).execute().use { if (it.isSuccessful) it.body?.string() else null }
-        }.getOrNull() ?: return@withContext emptyList()
-        val root = runCatching { json.parseToJsonElement(text) }.getOrNull() ?: return@withContext emptyList()
+            http.awaitExecute(request).use { resp ->
+                httpCode = resp.code
+                if (resp.isSuccessful) resp.body?.string() else {
+                    if (resp.code == 403 || resp.code == 429) {
+                        searchRateLimitedUntilMs = System.currentTimeMillis() + 12_000L
+                    }
+                    err = "http_${resp.code}"
+                    null
+                }
+            }
+        }.onFailure { err = "${it.javaClass.simpleName}:${it.message}" }.getOrNull()
+        if (text == null) {
+            LatencyTelemetry.recordProvider(
+                LatencyTelemetry.ProviderEvent(
+                    provider = "YouTubeMusic",
+                    operation = "innertube_search_$gl",
+                    target = query,
+                    elapsedMs = System.currentTimeMillis() - startMs,
+                    httpStatus = httpCode,
+                    success = false,
+                    errorReason = err ?: "null_body"
+                )
+            )
+            return@withContext emptyList()
+        }
+        val root = runCatching { json.parseToJsonElement(text) }.onFailure { err = "json_${it.javaClass.simpleName}" }.getOrNull()
+        if (root == null) {
+            LatencyTelemetry.recordProvider(
+                LatencyTelemetry.ProviderEvent(
+                    provider = "YouTubeMusic",
+                    operation = "innertube_search_$gl",
+                    target = query,
+                    elapsedMs = System.currentTimeMillis() - startMs,
+                    httpStatus = httpCode,
+                    success = false,
+                    errorReason = err ?: "json_parse_null"
+                )
+            )
+            return@withContext emptyList()
+        }
         val rows = mutableListOf<JsonObject>()
         collect(root, "musicResponsiveListItemRenderer", rows)
+        LatencyTelemetry.recordProvider(
+            LatencyTelemetry.ProviderEvent(
+                provider = "YouTubeMusic",
+                operation = "innertube_search_$gl",
+                target = query,
+                elapsedMs = System.currentTimeMillis() - startMs,
+                httpStatus = httpCode,
+                success = rows.isNotEmpty(),
+                itemCount = rows.size,
+                errorReason = if (rows.isEmpty()) "empty_rows" else null
+            )
+        )
         rows
     }
 
     private suspend fun searchOnce(query: String, params: String, limit: Int, gl: String): List<SongInfo> =
         fetchRows(query, params, gl).mapNotNull(::parseSong).distinctBy { it.videoId }.take(limit)
+
+    private fun getVisitorData(clientName: String, clientVersion: String, ua: String): String? {
+        val now = System.currentTimeMillis()
+        cachedVisitorData?.takeIf { now - visitorFetchedAtMs < 15 * 60 * 1000L }?.let { return it }
+        val payload = """{"context":{"client":{"clientName":"$clientName","clientVersion":"$clientVersion"}}}"""
+        val req = Request.Builder()
+            .url(VISITOR_ID_URL)
+            .header("User-Agent", ua)
+            .post(payload.toRequestBody("application/json".toMediaType()))
+            .build()
+        val resp = runCatching {
+            http.newCall(req).execute().use { if (it.isSuccessful) it.body?.string() else null }
+        }.getOrNull() ?: return null
+        val vid = runCatching {
+            json.parseToJsonElement(resp).let { (it as? JsonObject)?.obj("responseContext")?.str("visitorData") }
+        }.getOrNull()?.takeIf { it.isNotBlank() } ?: return null
+        cachedVisitorData = vid
+        visitorFetchedAtMs = now
+        return vid
+    }
+
+    /**
+     * Single-request audio stream lookup via InnerTube `/player` (`VISIONOS`), skipping the
+     * 1.8s `/next` comments+recommendations roundtrip that NewPipe `fetchPage()` performs on every track.
+     * Returns `(streamUrl, kbps)` only for direct unencrypted progressive audio URLs; returns null to fall back.
+     */
+    fun directPlayerAudioStream(videoId: String, targetKbps: Int): Pair<String, Int>? {
+        if (videoId.isBlank()) return null
+        val t0 = System.currentTimeMillis()
+        val clientName = "VISIONOS"
+        val clientVersion = "1.02"
+        val ua = "com.google.ios.youtube.visionos/1.02 (RealityDevice14,1; U; CPU visionOS 25_6_0 like Mac OS X; en_US) gzip"
+        val visitor = getVisitorData(clientName, clientVersion, ua) ?: ""
+        val body = buildJsonObject {
+            putJsonObject("context") {
+                putJsonObject("client") {
+                    put("clientName", clientName)
+                    put("clientVersion", clientVersion)
+                    put("deviceMake", "Apple")
+                    put("deviceModel", "RealityDevice14,1")
+                    put("osName", "visionOS")
+                    put("osVersion", "25.6.0.23O471")
+                    put("hl", "en")
+                    put("gl", defaultCountry())
+                    if (visitor.isNotBlank()) put("visitorData", visitor)
+                }
+            }
+            put("videoId", videoId)
+            put("contentCheckOk", true)
+            put("racyCheckOk", true)
+        }.toString()
+        val req = Request.Builder()
+            .url(PLAYER_URL)
+            .header("User-Agent", ua)
+            .header("X-YouTube-Client-Name", "101")
+            .header("X-YouTube-Client-Version", clientVersion)
+            .post(body.toRequestBody("application/json".toMediaType()))
+            .build()
+        var httpCode: Int? = null
+        var rawErr: String? = null
+        val text = runCatching {
+            http.newCall(req).execute().use { r ->
+                httpCode = r.code
+                val b = r.body?.string()
+                if (r.isSuccessful) b else {
+                    rawErr = "http_${r.code}_${b?.take(120).orEmpty()}"
+                    null
+                }
+            }
+        }.onFailure { rawErr = "${it.javaClass.simpleName}:${it.message}" }.getOrNull()
+        if (text == null) {
+            LatencyTelemetry.recordProvider(
+                LatencyTelemetry.ProviderEvent("YouTube", "innertube_player", videoId, System.currentTimeMillis() - t0, httpCode, false, 0, rawErr ?: "null_body")
+            )
+            return null
+        }
+        val root = runCatching { json.parseToJsonElement(text) as? JsonObject }.getOrNull() ?: return null
+        val status = root.obj("playabilityStatus")?.str("status")
+        if (status != "OK") {
+            LatencyTelemetry.recordProvider(
+                LatencyTelemetry.ProviderEvent("YouTube", "innertube_player", videoId, System.currentTimeMillis() - t0, httpCode, false, 0, "status_${status ?: "unknown"}")
+            )
+            return null
+        }
+        val formats = (root.obj("streamingData")?.get("adaptiveFormats") as? JsonArray).orEmpty()
+        data class Cand(val url: String, val bitrateBps: Int, val isOpus: Boolean)
+        val candidates = formats.mapNotNull { el ->
+            val o = el as? JsonObject ?: return@mapNotNull null
+            val mime = o.str("mimeType").orEmpty().lowercase()
+            if (!mime.startsWith("audio/")) return@mapNotNull null
+            val url = o.str("url")?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            val bps = o["averageBitrate"]?.let { (it as? JsonPrimitive)?.content?.toIntOrNull() }
+                ?: o["bitrate"]?.let { (it as? JsonPrimitive)?.content?.toIntOrNull() }
+                ?: 128_000
+            Cand(url, bps, mime.contains("opus") || mime.contains("webm"))
+        }
+        if (candidates.isEmpty()) return null
+        val picked = if (targetKbps >= 256) {
+            candidates.maxByOrNull { it.bitrateBps + if (it.isOpus) 24_000 else 0 }
+        } else {
+            val targetBps = targetKbps * 1000
+            candidates.filter { it.bitrateBps <= targetBps }.maxByOrNull { it.bitrateBps }
+                ?: candidates.minByOrNull { it.bitrateBps }
+        } ?: return null
+        val kbps = (picked.bitrateBps / 1000).coerceIn(64, 320)
+        LatencyTelemetry.recordProvider(
+            LatencyTelemetry.ProviderEvent("YouTube", "innertube_player", videoId, System.currentTimeMillis() - t0, httpCode, true, 1)
+        )
+        return picked.url to kbps
+    }
 
     /**
      * Fetches YouTube Music's own "Start Radio / Up Next" automix (`RDAMVM<videoId>`) for
@@ -356,7 +638,7 @@ object YouTubeMusic {
                     artists += Credit(textValue.trim(), "")
             }
         }
-        val plays = columns.drop(2).flatMap { runs -> runs.mapNotNull { (it as? JsonObject)?.str("text") } }
+        val plays = columns.drop(1).flatMap { runs -> runs.mapNotNull { (it as? JsonObject)?.str("text") } }
             .firstNotNullOfOrNull { parsePlays(it) } ?: 0L
         val thumb = row.obj("thumbnail")?.obj("musicThumbnailRenderer")?.obj("thumbnail")
             ?.get("thumbnails")?.let { it as? JsonArray }?.lastOrNull()?.let { (it as? JsonObject)?.str("url") }

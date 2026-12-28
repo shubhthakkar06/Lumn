@@ -1,5 +1,6 @@
 package com.example.musicapp.data.provider
 
+import com.example.musicapp.data.network.LatencyTelemetry
 import com.example.musicapp.data.network.SongInfo
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -16,7 +17,7 @@ import java.net.URLEncoder
  * Free, legal streaming of full-length tracks with verified audio/mpeg endpoints.
  */
 class AudiusProvider(
-    private val httpClient: OkHttpClient = OkHttpClient()
+    private val httpClient: OkHttpClient = com.example.musicapp.data.network.OkHttpDownloader.FAST_SEARCH_CLIENT
 ) : MusicProvider {
 
     override val name: String = "Audius"
@@ -26,7 +27,10 @@ class AudiusProvider(
     private val appName = "CYBER_OBSIDIAN"
 
     override suspend fun search(query: String): List<SongInfo> = withContext(Dispatchers.IO) {
+        val startMs = System.currentTimeMillis()
         val results = mutableListOf<SongInfo>()
+        var httpCode: Int? = null
+        var err: String? = null
         try {
             val encoded = URLEncoder.encode(query, "UTF-8")
             val url = "https://api.audius.co/v1/tracks/search?query=$encoded&app_name=$appName"
@@ -36,7 +40,11 @@ class AudiusProvider(
                 .build()
 
             val jsonStr = httpClient.newCall(request).execute().use { response ->
-                if (response.isSuccessful) response.body?.string() else null
+                httpCode = response.code
+                if (response.isSuccessful) response.body?.string() else {
+                    err = "http_${response.code}"
+                    null
+                }
             }
             if (jsonStr != null) {
                 val root = json.parseToJsonElement(jsonStr) as? JsonObject
@@ -67,10 +75,23 @@ class AudiusProvider(
                         )
                     }
                 }
+                if (results.isEmpty()) err = "empty_results"
             }
         } catch (e: Exception) {
-            e.printStackTrace()
+            err = "${e.javaClass.simpleName}:${e.message}"
         }
+        LatencyTelemetry.recordProvider(
+            LatencyTelemetry.ProviderEvent(
+                provider = name,
+                operation = "search",
+                target = query,
+                elapsedMs = System.currentTimeMillis() - startMs,
+                httpStatus = httpCode,
+                success = results.isNotEmpty(),
+                itemCount = results.size,
+                errorReason = if (results.isEmpty()) err else null
+            )
+        )
         results
     }
 

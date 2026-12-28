@@ -77,6 +77,9 @@ fun SearchScreen(
     // Browse grid: real mood and genre channels.
     var channels by remember { mutableStateOf<List<com.example.musicapp.data.catalog.ChannelRef>>(emptyList()) }
     LaunchedEffect(Unit) {
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            com.example.musicapp.data.provider.ProviderRouter.shared.warmupAsync()
+        }
         channels = runCatching { com.example.musicapp.data.catalog.SaavnCatalog.moodChannels() }.getOrDefault(emptyList())
     }
     val categoryPalette = listOf(
@@ -115,18 +118,18 @@ fun SearchScreen(
             episodeResults = emptyList()
             return@LaunchedEffect
         }
-        kotlinx.coroutines.delay(120)
+        kotlinx.coroutines.delay(220)
         val qLower = q.lowercase()
         val qJoined = qLower.replace(" ", "")
         kotlinx.coroutines.coroutineScope {
             launch {
                 val saavnJob = async {
-                    kotlinx.coroutines.withTimeoutOrNull(1_300L) {
+                    kotlinx.coroutines.withTimeoutOrNull(1_400L) {
                         runCatching { com.example.musicapp.data.catalog.SaavnCatalog.searchArtists(q, 10) }.getOrNull()
                     }.orEmpty()
                 }
                 val ytJob = async {
-                    kotlinx.coroutines.withTimeoutOrNull(2_200L) {
+                    kotlinx.coroutines.withTimeoutOrNull(3_800L) {
                         runCatching { com.example.musicapp.data.catalog.YouTubeMusic.searchArtists(q, 8) }.getOrNull()
                     }.orEmpty()
                 }
@@ -146,12 +149,12 @@ fun SearchScreen(
             }
             launch {
                 val saavnJob = async {
-                    kotlinx.coroutines.withTimeoutOrNull(1_300L) {
+                    kotlinx.coroutines.withTimeoutOrNull(1_400L) {
                         runCatching { com.example.musicapp.data.catalog.SaavnCatalog.searchAlbums(q, 12) }.getOrNull()
                     }.orEmpty()
                 }
                 val ytJob = async {
-                    kotlinx.coroutines.withTimeoutOrNull(2_200L) {
+                    kotlinx.coroutines.withTimeoutOrNull(3_800L) {
                         runCatching { com.example.musicapp.data.catalog.YouTubeMusic.searchAlbums(q, 10) }.getOrNull()
                     }.orEmpty()
                 }

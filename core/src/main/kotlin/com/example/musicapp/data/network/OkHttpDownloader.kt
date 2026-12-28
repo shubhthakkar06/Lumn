@@ -3,14 +3,37 @@ package com.example.musicapp.data.network
 import org.schabi.newpipe.extractor.downloader.Downloader
 import org.schabi.newpipe.extractor.downloader.Request
 import org.schabi.newpipe.extractor.downloader.Response
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.ConnectionPool
 import okhttp3.Dispatcher
-import okhttp3.Dns
 import okhttp3.OkHttpClient
 import okhttp3.RequestBody.Companion.toRequestBody
-import java.net.Inet4Address
-import java.net.InetAddress
+import kotlinx.coroutines.suspendCancellableCoroutine
+import java.io.IOException
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+
+/** Cancels the underlying HTTP call immediately if the waiting coroutine is cancelled or timed out. */
+suspend fun OkHttpClient.awaitExecute(request: okhttp3.Request): okhttp3.Response =
+    suspendCancellableCoroutine { cont ->
+        val call: Call = newCall(request)
+        cont.invokeOnCancellation { call.cancel() }
+        call.enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
+                if (!cont.isCancelled) cont.resumeWithException(e)
+            }
+
+            override fun onResponse(call: Call, response: okhttp3.Response) {
+                if (cont.isCancelled) {
+                    response.close()
+                } else {
+                    cont.resume(response)
+                }
+            }
+        })
+    }
 
 class OkHttpDownloader : Downloader() {
     private val client = SHARED_CLIENT
@@ -19,23 +42,6 @@ class OkHttpDownloader : Downloader() {
         const val DESKTOP_USER_AGENT =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
 
-        /**
-         * Sorts IPv4 ahead of IPv6 when both A and AAAA records exist so dual-stack hosts with
-         * slow/blocked IPv6 routes don't stall for the full connectTimeout before failing over,
-         * while still keeping IPv6 addresses available on IPv6-only networks.
-         */
-        private val FAST_DNS = object : Dns {
-            override fun lookup(hostname: String): List<InetAddress> {
-                val all = Dns.SYSTEM.lookup(hostname)
-                val v4 = ArrayList<InetAddress>(all.size)
-                val v6 = ArrayList<InetAddress>(all.size)
-                for (addr in all) {
-                    if (addr is Inet4Address) v4.add(addr) else v6.add(addr)
-                }
-                return v4 + v6
-            }
-        }
-
         private val SHARED_POOL = ConnectionPool(16, 5, TimeUnit.MINUTES)
         private val SHARED_DISPATCHER = Dispatcher().apply {
             maxRequests = 64
@@ -43,31 +49,61 @@ class OkHttpDownloader : Downloader() {
         }
 
         /**
-         * Shared OkHttpClient across NewPipeExtractor, ExoPlayer OkHttpDataSource, and MusicDownloadManager
-         * so IP-bound googlevideo.com stream URLs always hit the same DNS/IPv4/IPv6 socket pool.
+         * Shared OkHttpClient across NewPipeExtractor, ExoPlayer OkHttpDataSource, and MusicDownloadManager.
+         * Uses system DNS order so IPv6-only/IPv6-preferred networks (e.g. UAE mobile) connect directly
+         * without stalling on unreachable IPv4 addresses.
          */
         val SHARED_CLIENT: OkHttpClient by lazy {
             OkHttpClient.Builder()
-                .dns(FAST_DNS)
                 .connectionPool(SHARED_POOL)
                 .dispatcher(SHARED_DISPATCHER)
-                .connectTimeout(4, TimeUnit.SECONDS)
-                .readTimeout(12, TimeUnit.SECONDS)
-                .callTimeout(25, TimeUnit.SECONDS)
+                .protocols(listOf(okhttp3.Protocol.HTTP_2, okhttp3.Protocol.HTTP_1_1))
+                .connectTimeout(3200, TimeUnit.MILLISECONDS)
+                .readTimeout(10, TimeUnit.SECONDS)
+                .callTimeout(20, TimeUnit.SECONDS)
                 .retryOnConnectionFailure(true)
                 .followRedirects(true)
                 .followSslRedirects(true)
                 .build()
         }
 
-        /** Fast API/search client sharing the same connection pool so searches complete well under 2s. */
+        private val SEARCH_DISPATCHER = Dispatcher().apply {
+            maxRequests = 32
+            maxRequestsPerHost = 12
+        }
+
+        /** Dedicated fast API/search client with connection pooling and enough headroom for global YouTube Music queries. */
         val FAST_SEARCH_CLIENT: OkHttpClient by lazy {
             SHARED_CLIENT.newBuilder()
-                .connectTimeout(1600, TimeUnit.MILLISECONDS)
-                .readTimeout(2000, TimeUnit.MILLISECONDS)
-                .callTimeout(2200, TimeUnit.MILLISECONDS)
-                .retryOnConnectionFailure(false)
+                .dispatcher(SEARCH_DISPATCHER)
+                .connectTimeout(3200, TimeUnit.MILLISECONDS)
+                .readTimeout(4200, TimeUnit.MILLISECONDS)
+                .callTimeout(5200, TimeUnit.MILLISECONDS)
+                .retryOnConnectionFailure(true)
                 .build()
+        }
+
+        @Volatile
+        private var lastWarmupMs: Long = 0L
+
+        /** Pre-warms DNS/TLS/HTTP2 sockets for YouTube Music and JioSaavn so first search avoids cold handshake delay. */
+        fun warmSearchConnections() {
+            val now = System.currentTimeMillis()
+            if (now - lastWarmupMs < 180_000L) return
+            lastWarmupMs = now
+            for (url in listOf("https://music.youtube.com/generate_204", "https://www.jiosaavn.com/")) {
+                val req = okhttp3.Request.Builder()
+                    .url(url)
+                    .head()
+                    .header("User-Agent", DESKTOP_USER_AGENT)
+                    .build()
+                FAST_SEARCH_CLIENT.newCall(req).enqueue(object : okhttp3.Callback {
+                    override fun onFailure(call: okhttp3.Call, e: java.io.IOException) = Unit
+                    override fun onResponse(call: okhttp3.Call, response: okhttp3.Response) {
+                        response.close()
+                    }
+                })
+            }
         }
     }
 
@@ -89,12 +125,26 @@ class OkHttpDownloader : Downloader() {
             builder.get()
         }
         
+        val t0 = System.currentTimeMillis()
         client.newCall(builder.build()).execute().use { okHttpResponse ->
             val responseHeaders = mutableMapOf<String, List<String>>()
             okHttpResponse.headers.names().forEach { name ->
                 responseHeaders[name] = okHttpResponse.headers.values(name)
             }
             val bodyStr = okHttpResponse.body?.string() ?: ""
+            if (!okHttpResponse.isSuccessful) {
+                LatencyTelemetry.recordProvider(
+                    LatencyTelemetry.ProviderEvent(
+                        provider = "NewPipeHTTP",
+                        operation = request.httpMethod(),
+                        target = request.url().take(90),
+                        elapsedMs = System.currentTimeMillis() - t0,
+                        httpStatus = okHttpResponse.code,
+                        success = false,
+                        errorReason = "http_${okHttpResponse.code}"
+                    )
+                )
+            }
             return Response(
                 okHttpResponse.code,
                 okHttpResponse.message,

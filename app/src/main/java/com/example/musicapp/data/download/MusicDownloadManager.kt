@@ -7,6 +7,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -102,8 +103,10 @@ class MusicDownloadManager private constructor(private val context: Context) {
         val validList = list.filter { File(it.localFilePath).let { f -> f.exists() && f.length() > 0 } }
         _downloadedSongs.value = validList
         _downloadStates.value = validList.associate { it.videoId to DownloadStatus.Downloaded(it.localFilePath) }
-        // Clean up partial files left behind by a download interrupted when the app was killed.
-        downloadsDir.listFiles { f -> f.name.endsWith(".tmp") }?.forEach { it.delete() }
+        // Clean up stale temp files older than 24h while keeping recent .partial files resumable.
+        val expiryCutoff = System.currentTimeMillis() - 24 * 60 * 60 * 1000L
+        downloadsDir.listFiles { f -> f.name.endsWith(".tmp") || (f.name.endsWith(".partial") && f.lastModified() < expiryCutoff) }
+            ?.forEach { it.delete() }
     }
 
     private fun saveCatalog() {
@@ -178,19 +181,23 @@ class MusicDownloadManager private constructor(private val context: Context) {
     internal suspend fun performDownload(song: SongInfo, notify: Boolean): Outcome {
         if (isDownloaded(song.videoId)) return Outcome.ALREADY_DONE
         if (!inProgressVideos.add(song.videoId)) return Outcome.ALREADY_DONE
+        val startMs = System.currentTimeMillis()
         updateState(song.videoId, DownloadStatus.Downloading(0.02f))
-        val tempFile = File(downloadsDir, "${safeName(song.videoId)}.tmp")
+        val tempFile = File(downloadsDir, "${safeName(song.videoId)}.partial")
         try {
             val repository = com.example.musicapp.data.DefaultDataRepository(context)
             val result = copyFromPlayerCache(song.videoId, tempFile) ?: run {
                 transferSemaphore.acquire()
                 try {
-                    download(song, tempFile, repository)
+                    downloadWithRetries(song, tempFile, repository)
                 } finally {
                     transferSemaphore.release()
                 }
             }
             if (result == null) {
+                com.example.musicapp.data.network.LatencyTelemetry.recordStage(
+                    "download_failed", song.videoId, System.currentTimeMillis() - startMs, "title=${song.title}"
+                )
                 updateState(song.videoId, DownloadStatus.Downloading(0.02f))
                 return Outcome.FAILED
             }
@@ -217,14 +224,15 @@ class MusicDownloadManager private constructor(private val context: Context) {
             _downloadedSongs.update { list -> list.filter { it.videoId != song.videoId } + downloadedTrack }
             saveCatalog()
             updateState(song.videoId, DownloadStatus.Downloaded(targetFile.absolutePath))
+            com.example.musicapp.data.network.LatencyTelemetry.recordStage(
+                "download_done", song.videoId, System.currentTimeMillis() - startMs, "bytes=$size ext=$extension"
+            )
             if (notify) toast("Downloaded: ${song.title}")
             return Outcome.SUCCESS
         } catch (e: CancellationException) {
-            tempFile.delete()
             throw e
         } catch (e: Exception) {
             android.util.Log.w("MusicDownloadManager", "Download failed for ${song.videoId}", e)
-            tempFile.delete()
             return Outcome.FAILED
         } finally {
             inProgressVideos.remove(song.videoId)
@@ -233,6 +241,7 @@ class MusicDownloadManager private constructor(private val context: Context) {
 
     /** Called after the last retry fails. */
     internal fun markFailed(song: SongInfo, notify: Boolean) {
+        File(downloadsDir, "${safeName(song.videoId)}.partial").delete()
         updateState(song.videoId, DownloadStatus.NotDownloaded)
         if (notify) toast("Couldn't download \"${song.title}\". Please try again.")
     }
@@ -283,8 +292,26 @@ class MusicDownloadManager private constructor(private val context: Context) {
     private fun sniffExtension(file: File): String = MusicDownloadManager.sniffExtension(file)
 
     /**
-     * Downloads into [tempFile]. Tries the fastest healthy source first and immediately falls back
-     * to alternate providers in the same attempt if the primary URL fails or returns 403/404.
+     * Retries transient drops with short exponential backoff while preserving `.partial` bytes
+     * when the server supports HTTP byte-range resume (`206 Partial Content`).
+     */
+    private suspend fun downloadWithRetries(
+        song: SongInfo,
+        partialFile: File,
+        repository: com.example.musicapp.data.DefaultDataRepository
+    ): Pair<String, Long>? {
+        val backoffsMs = longArrayOf(0L, 250L, 650L)
+        for (attempt in backoffsMs.indices) {
+            if (backoffsMs[attempt] > 0) kotlinx.coroutines.delay(backoffsMs[attempt])
+            val res = download(song, partialFile, repository)
+            if (res != null) return res
+        }
+        return null
+    }
+
+    /**
+     * Downloads into [tempFile]. Tries the fastest healthy source first, using HTTP byte-range resume
+     * or 3-way parallel range chunks when supported, and falls back to alternate providers if rejected.
      */
     private suspend fun download(
         song: SongInfo,
@@ -296,16 +323,21 @@ class MusicDownloadManager private constructor(private val context: Context) {
 
         suspend fun tryUrl(url: String?): Pair<String, Long>? {
             if (url.isNullOrBlank() || url.startsWith("file://") || !tried.add(url)) return null
-            val outcome = if (url.contains("googlevideo.com", ignoreCase = true)) {
-                downloadRangeChunked(song.videoId, url, tempFile) ?: run {
+            // If a partial file exists from an interrupted transfer, attempt HTTP 206 resume first.
+            if (tempFile.exists() && tempFile.length() > 0L) {
+                downloadResume(song.videoId, url, tempFile)?.let { return it }
+                tempFile.delete()
+            }
+            val outcome = downloadParallelRanges(song.videoId, url, tempFile)
+                ?: (if (url.contains("googlevideo.com", ignoreCase = true)) {
+                    tempFile.delete()
+                    downloadRangeChunked(song.videoId, url, tempFile)
+                } else null)
+                ?: run {
                     tempFile.delete()
                     downloadSingle(song.videoId, url, tempFile)
                 }
-            } else {
-                downloadSingle(song.videoId, url, tempFile)
-            }
             if (outcome != null) return outcome
-            tempFile.delete()
             return null
         }
 
@@ -333,6 +365,126 @@ class MusicDownloadManager private constructor(private val context: Context) {
         // 4. Last resort: any HTTP URL attached directly to the SongInfo object.
         tryUrl(song.audioStreamUrl?.takeIf { it.startsWith("http") })?.let { return it }
         return null
+    }
+
+    private fun downloadResume(videoId: String, url: String, partialFile: File): Pair<String, Long>? {
+        val existing = partialFile.length()
+        if (existing <= 0L) return null
+        val ua = if (url.contains("googlevideo.com", ignoreCase = true)) DESKTOP_UA else MOBILE_UA
+        val request = Request.Builder()
+            .url(url)
+            .header("User-Agent", ua)
+            .header("Accept", "*/*")
+            .header("Range", "bytes=$existing-")
+            .build()
+        return runCatching {
+            okHttpClient.newCall(request).execute().use { response ->
+                if (response.code == 416 && existing >= MIN_AUDIO_BYTES) {
+                    return@runCatching sniffExtension(partialFile) to existing
+                }
+                if (response.code != 206) return@runCatching null
+                val body = response.body ?: return@runCatching null
+                val contentType = body.contentType()?.let { "${it.type}/${it.subtype}" }.orEmpty().lowercase()
+                if (contentType.startsWith("text/") || contentType.contains("json") || contentType.contains("xml")) return@runCatching null
+                val totalLength = response.header("Content-Range")?.substringAfter('/', "")?.toLongOrNull() ?: -1L
+                var written = existing
+                FileOutputStream(partialFile, true).buffered(64 * 1024).use { out ->
+                    body.byteStream().use { inp ->
+                        val buf = ByteArray(64 * 1024)
+                        while (true) {
+                            val r = inp.read(buf)
+                            if (r == -1) break
+                            out.write(buf, 0, r)
+                            written += r
+                            if (totalLength > 0) {
+                                updateState(videoId, DownloadStatus.Downloading((written.toFloat() / totalLength).coerceIn(0f, 1f)))
+                            }
+                        }
+                    }
+                }
+                if (totalLength > 0 && written < totalLength) return@runCatching null
+                if (written < MIN_AUDIO_BYTES) return@runCatching null
+                extensionFor(contentType).ifBlank { sniffExtension(partialFile) } to written
+            }
+        }.getOrNull()
+    }
+
+    /**
+     * Probes `bytes=0-0` to inspect `Accept-Ranges` & `Content-Range` total length; when the CDN serves
+     * 206 ranges for files >= 1 MB, downloads up to 3 chunks in parallel into [tempFile].
+     */
+    private suspend fun downloadParallelRanges(videoId: String, url: String, tempFile: File): Pair<String, Long>? {
+        val ua = if (url.contains("googlevideo.com", ignoreCase = true)) DESKTOP_UA else MOBILE_UA
+        val probe = runCatching {
+            val req = Request.Builder()
+                .url(url)
+                .header("User-Agent", ua)
+                .header("Accept", "*/*")
+                .header("Range", "bytes=0-524287")
+                .build()
+            okHttpClient.newCall(req).execute().use { resp ->
+                if (resp.code != 206) return@runCatching null
+                val body = resp.body ?: return@runCatching null
+                val ct = body.contentType()?.let { "${it.type}/${it.subtype}" }.orEmpty().lowercase()
+                if (ct.startsWith("text/") || ct.contains("json") || ct.contains("xml")) return@runCatching null
+                val total = resp.header("Content-Range")?.substringAfter('/', "")?.toLongOrNull() ?: return@runCatching null
+                val firstChunk = body.bytes()
+                Triple(total, ct, firstChunk)
+            }
+        }.getOrNull() ?: return null
+
+        val (totalLength, contentType, firstChunk) = probe
+        if (totalLength < 1024 * 1024L || firstChunk.isEmpty()) return null
+
+        return runCatching {
+            java.io.RandomAccessFile(tempFile, "rw").use { raf ->
+                raf.setLength(totalLength)
+                raf.seek(0L)
+                raf.write(firstChunk)
+            }
+            val downloadedBytes = java.util.concurrent.atomic.AtomicLong(firstChunk.size.toLong())
+            val ranges = mutableListOf<LongRange>()
+            var pos = firstChunk.size.toLong()
+            val chunkStep = 768 * 1024L
+            while (pos < totalLength) {
+                val end = minOf(pos + chunkStep - 1, totalLength - 1)
+                ranges += pos..end
+                pos = end + 1
+            }
+
+            val workerSem = kotlinx.coroutines.sync.Semaphore(3)
+            kotlinx.coroutines.coroutineScope {
+                ranges.map { range ->
+                    async(Dispatchers.IO) {
+                        workerSem.acquire()
+                        try {
+                            val req = Request.Builder()
+                                .url(url)
+                                .header("User-Agent", ua)
+                                .header("Accept", "*/*")
+                                .header("Range", "bytes=${range.first}-${range.last}")
+                                .build()
+                            val bytes = okHttpClient.newCall(req).execute().use { resp ->
+                                if (resp.code != 206 && !resp.isSuccessful) throw java.io.IOException("HTTP ${resp.code}")
+                                resp.body?.bytes() ?: throw java.io.IOException("Empty range body")
+                            }
+                            synchronized(tempFile) {
+                                java.io.RandomAccessFile(tempFile, "rw").use { raf ->
+                                    raf.seek(range.first)
+                                    raf.write(bytes)
+                                }
+                            }
+                            val doneNow = downloadedBytes.addAndGet(bytes.size.toLong())
+                            updateState(videoId, DownloadStatus.Downloading((doneNow.toFloat() / totalLength).coerceIn(0f, 1f)))
+                        } finally {
+                            workerSem.release()
+                        }
+                    }
+                }.forEach { it.await() }
+            }
+            if (downloadedBytes.get() < totalLength || totalLength < MIN_AUDIO_BYTES) return@runCatching null
+            extensionFor(contentType) to totalLength
+        }.getOrNull()
     }
 
     private fun downloadSingle(videoId: String, url: String, tempFile: File): Pair<String, Long>? {
