@@ -3,5 +3,5 @@
   "versionCode": 56,
   "minimumVersionCode": 56,
   "apkUrl": "https://github.com/shubhthakkar06/Lumn/releases/download/v3.1.2/Lumn.apk",
-  "releaseNotes": "Rivara 3.1.2: Seamless dark animated launch without white splash flash, sub-2s search with global artists & movie albums, faster streaming & parallel downloads, offline playlist guard, auto-download in downloaded playlists, song-barcode scrubber, and upgraded Android Auto Library hub."
+  "releaseNotes": "Rivara 3.1.5: Faster search & tap-to-play via direct stream resolution, parallel range downloads, improved song matching, responsive player layout with aligned barcode/wavy seekbar, upgraded Android Auto Home/Library/Queue experience, and slimmer 7.4 MB APK."
 }
