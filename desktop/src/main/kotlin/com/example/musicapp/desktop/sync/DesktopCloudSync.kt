@@ -87,6 +87,62 @@ class DesktopCloudSync(
 
     // ---------------------------------------------------------------- linking
 
+    /** Direct Firebase Email/Password sign-in via Identity Toolkit REST API (compatible with Android Firebase Auth). */
+    fun signInWithEmailPassword(email: String, password: String, isSignUp: Boolean = false) {
+        linkJob?.cancel()
+        linkJob = scope.launch {
+            runCatching {
+                val endpoint = if (isSignUp) "accounts:signUp" else "accounts:signInWithPassword"
+                val payload = buildJsonObject {
+                    put("email", email.trim())
+                    put("password", password)
+                    put("returnSecureToken", true)
+                }.toString()
+                val req = Request.Builder()
+                    .url("https://identitytoolkit.googleapis.com/v1/$endpoint?key=$API_KEY")
+                    .post(payload.toRequestBody("application/json".toMediaType()))
+                    .build()
+                val body = http.newCall(req).execute().use { r ->
+                    val text = r.body?.string().orEmpty()
+                    if (!r.isSuccessful) {
+                        val msg = runCatching {
+                            json.parseToJsonElement(text).jsonObject["error"]?.jsonObject?.get("message")?.jsonPrimitive?.content
+                        }.getOrNull()
+                        error(friendlyAuthError(msg) ?: "Sign-in failed (${r.code})")
+                    }
+                    json.parseToJsonElement(text).jsonObject
+                }
+                val uid = body.str("localId")
+                val refresh = body.str("refreshToken")
+                val resolvedEmail = body.str("email").ifBlank { email.trim() }
+                val displayName = body.str("displayName").ifBlank { resolvedEmail.substringBefore('@') }
+                idToken = body.str("idToken")
+                tokenExpiresAt = System.currentTimeMillis() + (body.str("expiresIn").toLongOrNull() ?: 3600) * 1000
+                saved = Saved(
+                    deviceUid = uid,
+                    refreshToken = refresh,
+                    accountUid = uid,
+                    email = resolvedEmail,
+                    name = displayName
+                )
+                persist()
+                withContext(Dispatchers.Main) {
+                    users.signIn(displayName, resolvedEmail)
+                }
+                connect()
+            }.onFailure { _state.value = State.Error(friendly(it)) }
+        }
+    }
+
+    private fun friendlyAuthError(code: String?): String? = when (code?.uppercase()) {
+        "EMAIL_NOT_FOUND", "INVALID_LOGIN_CREDENTIALS" -> "Invalid email or password."
+        "EMAIL_EXISTS" -> "An account with this email already exists."
+        "INVALID_EMAIL" -> "Please enter a valid email address."
+        "WEAK_PASSWORD : PASSWORD SHOULD BE AT LEAST 6 CHARACTERS", "WEAK_PASSWORD" -> "Password must be at least 6 characters."
+        "OPERATION_NOT_ALLOWED" -> "Enable Email/Password sign-in in Firebase Console, or link via phone code."
+        else -> null
+    }
+
     /** Shows a code to enter on the phone, then waits for the phone to approve it. */
     fun beginLink() {
         linkJob?.cancel()
@@ -94,9 +150,10 @@ class DesktopCloudSync(
             runCatching {
                 ensureDeviceAccount()
                 val code = (100000..999999).random().toString()
+                val hostLabel = if (com.example.musicapp.desktop.data.DesktopPreferences.isWindows) "Windows" else "Mac"
                 val body = buildJsonObject {
                     put("device", saved.deviceUid)
-                    put("name", "Mac (${runCatching { InetAddress.getLocalHost().hostName.substringBefore('.') }.getOrDefault("Rivara")})")
+                    put("name", "$hostLabel (${runCatching { InetAddress.getLocalHost().hostName.substringBefore('.') }.getOrDefault("Rivara")})")
                     put("at", buildJsonObject { put(".sv", "timestamp") })
                 }
                 request("PUT", "links/$code", body)

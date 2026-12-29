@@ -1,6 +1,7 @@
 package com.example.musicapp.desktop.ui
 
-import androidx.compose.animation.core.*
+import androidx.compose.foundation.ContextMenuArea
+import androidx.compose.foundation.ContextMenuItem
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -29,50 +30,50 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.musicapp.desktop.data.DesktopPreferences
 import com.example.musicapp.desktop.data.DesktopUser
 import com.example.musicapp.desktop.model.DesktopPlaylist
+import com.example.musicapp.desktop.theme.RivaraDesktopPalette
 
 @Composable
 fun DesktopSidebar(
     selectedTab: String,
     onTabSelected: (String) -> Unit,
     playlists: List<DesktopPlaylist>,
-    themeAccent: Color,
+    palette: RivaraDesktopPalette,
+    compactWidth: Boolean = false,
     currentUser: DesktopUser? = null,
+    isCloudLive: Boolean = false,
     onOpenAuth: () -> Unit = {},
     onCreatePlaylist: (String) -> Unit,
+    onRenamePlaylist: (String, String) -> Unit = { _, _ -> },
+    onDeletePlaylist: (String) -> Unit = {},
+    onPlayPlaylist: (String) -> Unit = {},
     onOpenImportPlaylist: () -> Unit,
-    onOpenSoundCapsule: () -> Unit,
     onOpenSync: () -> Unit,
-    onOpenSettings: () -> Unit,
     onDialogStateChanged: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var showCreateDialog by remember { mutableStateOf(false) }
     var newPlaylistName by remember { mutableStateOf("") }
+    var renamingPlaylist by remember { mutableStateOf<DesktopPlaylist?>(null) }
+    var renameText by remember { mutableStateOf("") }
+    val themeAccent = palette.accent
 
-    LaunchedEffect(showCreateDialog) {
-        onDialogStateChanged(showCreateDialog)
+    LaunchedEffect(showCreateDialog, renamingPlaylist) {
+        onDialogStateChanged(showCreateDialog || renamingPlaylist != null)
     }
 
     if (showCreateDialog) {
         AlertDialog(
             onDismissRequest = { showCreateDialog = false },
-            title = { Text("Create New Playlist", color = Color.White, fontWeight = FontWeight.Bold) },
+            title = { Text("Create New Playlist", color = palette.textPrimary, fontWeight = FontWeight.Bold) },
             text = {
                 OutlinedTextField(
                     value = newPlaylistName,
                     onValueChange = { newPlaylistName = it },
-                    placeholder = { Text("My Playlist #1", color = Color.Gray) },
+                    placeholder = { Text("My Playlist #1") },
                     singleLine = true,
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedTextColor = Color.White,
-                        unfocusedTextColor = Color.White,
-                        focusedBorderColor = themeAccent,
-                        unfocusedBorderColor = Color(0xFF3E3E3E),
-                        focusedContainerColor = Color(0xFF1E1E1E),
-                        unfocusedContainerColor = Color(0xFF1E1E1E)
-                    ),
                     modifier = Modifier.fillMaxWidth()
                 )
             },
@@ -80,251 +81,173 @@ fun DesktopSidebar(
                 Button(
                     onClick = {
                         if (newPlaylistName.isNotBlank()) {
-                            onCreatePlaylist(newPlaylistName)
+                            onCreatePlaylist(newPlaylistName.trim())
                             newPlaylistName = ""
                             showCreateDialog = false
                         }
                     },
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = themeAccent,
-                        contentColor = Color.Black
-                    )
-                ) {
-                    Text("Create", fontWeight = FontWeight.Bold)
-                }
+                    colors = ButtonDefaults.buttonColors(containerColor = themeAccent, contentColor = Color.Black)
+                ) { Text("Create", fontWeight = FontWeight.Bold) }
             },
             dismissButton = {
-                TextButton(onClick = { showCreateDialog = false }) {
-                    Text("Cancel", color = Color.Gray)
-                }
+                TextButton(onClick = { showCreateDialog = false }) { Text("Cancel", color = palette.textSecondary) }
             },
-            containerColor = Color(0xFF1E2430),
-            shape = RoundedCornerShape(16.dp)
+            containerColor = palette.surface
+        )
+    }
+
+    renamingPlaylist?.let { target ->
+        AlertDialog(
+            onDismissRequest = { renamingPlaylist = null },
+            title = { Text("Rename Playlist", color = palette.textPrimary, fontWeight = FontWeight.Bold) },
+            text = {
+                OutlinedTextField(
+                    value = renameText,
+                    onValueChange = { renameText = it },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        if (renameText.isNotBlank()) onRenamePlaylist(target.id, renameText.trim())
+                        renamingPlaylist = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = themeAccent, contentColor = Color.Black)
+                ) { Text("Save", fontWeight = FontWeight.Bold) }
+            },
+            dismissButton = {
+                TextButton(onClick = { renamingPlaylist = null }) { Text("Cancel", color = palette.textSecondary) }
+            },
+            containerColor = palette.surface
         )
     }
 
     Surface(
         modifier = modifier
             .fillMaxHeight()
-            .width(250.dp)
+            .width(if (compactWidth) 196.dp else 248.dp)
             .drawBehind {
                 drawLine(
-                    color = Color(0x1AFFFFFF),
+                    color = palette.outline.copy(alpha = 0.7f),
                     start = Offset(size.width, 0f),
                     end = Offset(size.width, size.height),
                     strokeWidth = 1f
                 )
             },
-        color = Color(0xFF0B0F17)
+        color = palette.sidebarBg
     ) {
         Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(
-                    Brush.verticalGradient(
-                        listOf(Color(0xFF0F1522), Color(0xFF090D14), Color(0xFF080B10))
-                    )
-                )
-                .padding(horizontal = 14.dp, vertical = 18.dp),
+            modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 14.dp),
             verticalArrangement = Arrangement.SpaceBetween
         ) {
             Column(modifier = Modifier.weight(1f)) {
-                // Official Phone Logo & Aesthetic Brand Header
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 4.dp, vertical = 4.dp)
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp)
                 ) {
                     Image(
                         painter = painterResource("assets/rivara_launcher_icon.png"),
                         contentDescription = "Rivara Logo",
-                        modifier = Modifier
-                            .size(38.dp)
-                            .clip(RoundedCornerShape(11.dp))
+                        modifier = Modifier.size(34.dp).clip(RoundedCornerShape(10.dp))
                     )
-                    Spacer(modifier = Modifier.width(12.dp))
+                    Spacer(Modifier.width(10.dp))
                     Column {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                text = "RIVARA",
-                                style = MaterialTheme.typography.titleMedium.copy(
-                                    fontWeight = FontWeight.Black,
-                                    letterSpacing = 2.5.sp
-                                ),
-                                color = Color.White
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("RIVARA", fontWeight = FontWeight.Black, letterSpacing = 2.sp, fontSize = 15.sp, color = palette.textPrimary)
+                            Spacer(Modifier.width(6.dp))
                             Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(4.dp))
+                                Modifier.clip(RoundedCornerShape(4.dp))
                                     .background(themeAccent.copy(alpha = 0.2f))
                                     .padding(horizontal = 4.dp, vertical = 1.dp)
                             ) {
-                                Text("MAC", fontSize = 8.5.sp, fontWeight = FontWeight.ExtraBold, color = themeAccent)
+                                Text(
+                                    text = if (DesktopPreferences.isWindows) "WIN" else "MAC",
+                                    fontSize = 8.5.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = themeAccent
+                                )
                             }
                         }
-                        Text(
-                            text = "STUDIO AUDIO",
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                letterSpacing = 1.2.sp,
-                                fontSize = 8.5.sp,
-                                fontWeight = FontWeight.Bold
-                            ),
-                            color = Color(0xFF7A889B)
-                        )
+                        Text("STUDIO AUDIO", fontSize = 8.5.sp, letterSpacing = 1.1.sp, fontWeight = FontWeight.Bold, color = palette.textMuted)
                     }
                 }
 
-                Spacer(modifier = Modifier.height(20.dp))
+                Spacer(Modifier.height(14.dp))
 
-                // DISCOVER SECTION
-                SectionHeader("DISCOVER")
-                Spacer(modifier = Modifier.height(4.dp))
+                SidebarPillItem(Icons.Default.Home, "Home", selectedTab == "Home", palette) { onTabSelected("Home") }
+                SidebarPillItem(Icons.Default.Search, "Search", selectedTab == "Search", palette) { onTabSelected("Search") }
+                SidebarPillItem(Icons.Default.LibraryMusic, "Library", selectedTab == "Library" || selectedTab == "Liked", palette) { onTabSelected("Library") }
+                SidebarPillItem(Icons.AutoMirrored.Filled.QueueMusic, "Playlists", selectedTab == "Playlists", palette) { onTabSelected("Playlists") }
+                SidebarPillItem(Icons.Default.ArrowCircleDown, "Downloads", selectedTab == "Downloads", palette) { onTabSelected("Downloads") }
+                SidebarPillItem(Icons.Default.AutoAwesome, "Stats", selectedTab == "Stats", palette) { onTabSelected("Stats") }
+                SidebarPillItem(Icons.Default.Settings, "Settings", selectedTab == "Settings", palette) { onTabSelected("Settings") }
 
-                SidebarPillItem(
-                    icon = Icons.Default.Home,
-                    label = "Home",
-                    isSelected = selectedTab == "Home",
-                    themeAccent = themeAccent,
-                    onClick = { onTabSelected("Home") }
-                )
-                SidebarPillItem(
-                    icon = Icons.Default.Search,
-                    label = "Search",
-                    isSelected = selectedTab == "Search",
-                    themeAccent = themeAccent,
-                    onClick = { onTabSelected("Search") }
-                )
-
-                Spacer(modifier = Modifier.height(14.dp))
-
-                // COLLECTION SECTION
-                SectionHeader("YOUR COLLECTION")
-                Spacer(modifier = Modifier.height(4.dp))
-
-                SidebarPillItem(
-                    icon = Icons.AutoMirrored.Filled.QueueMusic,
-                    label = "Your Library",
-                    isSelected = selectedTab == "Library",
-                    themeAccent = themeAccent,
-                    onClick = { onTabSelected("Library") }
-                )
-                SidebarPillItem(
-                    icon = Icons.Default.Favorite,
-                    label = "Liked Songs",
-                    isSelected = selectedTab == "Liked",
-                    themeAccent = themeAccent,
-                    onClick = { onTabSelected("Liked") }
-                )
-                SidebarPillItem(
-                    icon = Icons.Default.ArrowCircleDown,
-                    label = "Downloaded",
-                    isSelected = selectedTab == "Downloaded",
-                    themeAccent = themeAccent,
-                    onClick = { onTabSelected("Downloaded") }
-                )
-                SidebarPillItem(
-                    icon = Icons.Default.AutoAwesome,
-                    label = "Sound Capsule",
-                    isSelected = selectedTab == "SoundCapsule",
-                    themeAccent = themeAccent,
-                    onClick = onOpenSoundCapsule
-                )
-                SidebarPillItem(
-                    icon = Icons.Default.Sync,
-                    label = "Cross-Device Sync",
-                    isSelected = false,
-                    themeAccent = themeAccent,
-                    hasPulseBadge = true,
-                    onClick = onOpenSync
-                )
-
-                Spacer(modifier = Modifier.height(14.dp))
-
-                // PLAYLISTS SECTION
+                Spacer(Modifier.height(10.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 2.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    SectionHeader("PLAYLISTS")
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        IconButton(
-                            onClick = onOpenImportPlaylist,
-                            modifier = Modifier.size(24.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Filled.PlaylistAdd,
-                                contentDescription = "Import Playlist",
-                                tint = Color(0xFF8895A7),
-                                modifier = Modifier.size(16.dp)
-                            )
+                    Text(
+                        text = "PLAYLISTS",
+                        fontSize = 10.sp,
+                        letterSpacing = 1.3.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = palette.textMuted
+                    )
+                    Row {
+                        IconButton(onClick = onOpenImportPlaylist, modifier = Modifier.size(24.dp)) {
+                            Icon(Icons.AutoMirrored.Filled.PlaylistAdd, contentDescription = "Import", tint = palette.textSecondary, modifier = Modifier.size(16.dp))
                         }
-                        Spacer(modifier = Modifier.width(4.dp))
-                        IconButton(
-                            onClick = { showCreateDialog = true },
-                            modifier = Modifier.size(24.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Add,
-                                contentDescription = "Create Playlist",
-                                tint = Color(0xFF8895A7),
-                                modifier = Modifier.size(16.dp)
-                            )
+                        IconButton(onClick = { showCreateDialog = true }, modifier = Modifier.size(24.dp)) {
+                            Icon(Icons.Default.Add, contentDescription = "Create", tint = palette.textSecondary, modifier = Modifier.size(16.dp))
                         }
                     }
                 }
+                Spacer(Modifier.height(4.dp))
 
-                Spacer(modifier = Modifier.height(4.dp))
-
-                // Scrollable Playlist list
                 LazyColumn(
                     modifier = Modifier.fillMaxWidth().weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
-                    items(playlists, key = { it.id }) { playlist ->
-                        val isSelected = selectedTab == "Playlist_${playlist.id}"
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(if (isSelected) themeAccent.copy(alpha = 0.15f) else Color.Transparent)
-                                .clickable { onTabSelected("Playlist_${playlist.id}") }
-                                .padding(horizontal = 8.dp, vertical = 7.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(24.dp)
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .background(if (isSelected) themeAccent else Color(0xFF1B2230)),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Filled.QueueMusic,
-                                    contentDescription = null,
-                                    tint = if (isSelected) Color.Black else Color(0xFF8C9BB0),
-                                    modifier = Modifier.size(14.dp)
+                    items(playlists, key = { it.id }) { pl ->
+                        val isSelected = selectedTab == "Playlist_${pl.id}"
+                        ContextMenuArea(
+                            items = {
+                                listOf(
+                                    ContextMenuItem("Open Playlist") { onTabSelected("Playlist_${pl.id}") },
+                                    ContextMenuItem("Play All") { onPlayPlaylist(pl.id) },
+                                    ContextMenuItem("Rename Playlist") { renameText = pl.name; renamingPlaylist = pl },
+                                    ContextMenuItem("Delete Playlist") { onDeletePlaylist(pl.id) }
                                 )
                             }
-                            Spacer(modifier = Modifier.width(10.dp))
-                            Text(
-                                text = playlist.name,
-                                style = MaterialTheme.typography.bodyMedium.copy(
-                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
-                                    fontSize = 13.sp
-                                ),
-                                color = if (isSelected) Color.White else Color(0xFFBDC7D4),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f)
-                            )
-                            if (playlist.songCount > 0) {
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(if (isSelected) themeAccent.copy(alpha = 0.16f) else Color.Transparent)
+                                    .clickable { onTabSelected("Playlist_${pl.id}") }
+                                    .padding(horizontal = 8.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    Icons.AutoMirrored.Filled.QueueMusic,
+                                    contentDescription = null,
+                                    tint = if (isSelected) themeAccent else palette.textMuted,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(Modifier.width(8.dp))
                                 Text(
-                                    text = "${playlist.songCount}",
-                                    color = Color(0xFF6B788A),
-                                    fontSize = 11.sp
+                                    text = pl.name,
+                                    color = if (isSelected) palette.textPrimary else palette.textSecondary,
+                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
+                                    fontSize = 13.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
                                 )
                             }
                         }
@@ -332,95 +255,54 @@ fun DesktopSidebar(
                 }
             }
 
-            // Bottom Profile / Settings Card
             Column {
-                HorizontalDivider(color = Color(0x1AFFFFFF), thickness = 0.8.dp)
-                Spacer(modifier = Modifier.height(10.dp))
-
+                HorizontalDivider(color = palette.outline.copy(alpha = 0.6f))
+                Spacer(Modifier.height(8.dp))
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(12.dp))
-                        .background(Color(0xFF121824))
+                        .background(palette.surfaceRaised)
                         .clickable(onClick = onOpenAuth)
                         .padding(horizontal = 10.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Box(
-                        modifier = Modifier
-                            .size(34.dp)
-                            .clip(CircleShape)
-                            .background(
-                                Brush.linearGradient(
-                                    listOf(themeAccent, Color(0xFF4285F4))
-                                )
-                            ),
+                        modifier = Modifier.size(32.dp).clip(CircleShape).background(themeAccent),
                         contentAlignment = Alignment.Center
                     ) {
-                        Text(
-                            text = currentUser?.avatarLetter ?: "G",
-                            color = Color.White,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 15.sp
-                        )
+                        Text(currentUser?.avatarLetter ?: "G", color = Color.Black, fontWeight = FontWeight.Bold, fontSize = 14.sp)
                     }
-
-                    Spacer(modifier = Modifier.width(10.dp))
-
-                    Column(modifier = Modifier.weight(1f)) {
+                    Spacer(Modifier.width(10.dp))
+                    Column(Modifier.weight(1f)) {
                         Text(
                             text = currentUser?.name ?: "Sign In",
-                            color = Color.White,
+                            color = palette.textPrimary,
                             fontWeight = FontWeight.SemiBold,
-                            fontSize = 13.sp,
+                            fontSize = 12.5.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Box(
-                                modifier = Modifier
-                                    .size(6.dp)
-                                    .clip(CircleShape)
-                                    .background(Color(0xFF1ED760))
+                                Modifier.size(6.dp).clip(CircleShape)
+                                    .background(if (isCloudLive) Color(0xFF1ED760) else palette.textMuted)
                             )
-                            Spacer(modifier = Modifier.width(5.dp))
+                            Spacer(Modifier.width(5.dp))
                             Text(
-                                text = "Cloud Synced",
-                                color = Color(0xFF8E9BB0),
+                                text = if (isCloudLive) "Cloud Synced" else "Local / Sync",
+                                color = palette.textMuted,
                                 fontSize = 10.5.sp
                             )
                         }
                     }
-
-                    IconButton(
-                        onClick = onOpenSettings,
-                        modifier = Modifier.size(28.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Settings,
-                            contentDescription = "Settings",
-                            tint = Color(0xFF8895A7),
-                            modifier = Modifier.size(17.dp)
-                        )
+                    IconButton(onClick = onOpenSync, modifier = Modifier.size(26.dp)) {
+                        Icon(Icons.Default.Sync, contentDescription = "Sync Hub", tint = themeAccent, modifier = Modifier.size(16.dp))
                     }
                 }
             }
         }
     }
-}
-
-@Composable
-private fun SectionHeader(title: String) {
-    Text(
-        text = title,
-        style = MaterialTheme.typography.labelSmall.copy(
-            letterSpacing = 1.4.sp,
-            fontSize = 10.sp,
-            fontWeight = FontWeight.Bold
-        ),
-        color = Color(0xFF6B7B92),
-        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-    )
 }
 
 @Composable
@@ -428,21 +310,15 @@ private fun SidebarPillItem(
     icon: ImageVector,
     label: String,
     isSelected: Boolean,
-    themeAccent: Color,
-    hasPulseBadge: Boolean = false,
+    palette: RivaraDesktopPalette,
     onClick: () -> Unit
 ) {
+    val themeAccent = palette.accent
     val bgModifier = if (isSelected) {
         Modifier
-            .background(
-                Brush.horizontalGradient(
-                    listOf(themeAccent.copy(alpha = 0.22f), themeAccent.copy(alpha = 0.05f))
-                )
-            )
+            .background(Brush.horizontalGradient(listOf(themeAccent.copy(alpha = 0.2f), themeAccent.copy(alpha = 0.04f))))
             .border(0.75.dp, themeAccent.copy(alpha = 0.35f), RoundedCornerShape(10.dp))
-    } else {
-        Modifier.background(Color.Transparent)
-    }
+    } else Modifier
 
     Row(
         modifier = Modifier
@@ -450,42 +326,16 @@ private fun SidebarPillItem(
             .clip(RoundedCornerShape(10.dp))
             .then(bgModifier)
             .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 8.5.dp),
+            .padding(horizontal = 10.dp, vertical = 7.5.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        if (isSelected) {
-            Box(
-                modifier = Modifier
-                    .width(3.dp)
-                    .height(18.dp)
-                    .clip(CircleShape)
-                    .background(themeAccent)
-            )
-            Spacer(modifier = Modifier.width(8.dp))
-        }
-
-        Icon(
-            imageVector = icon,
-            contentDescription = label,
-            tint = if (isSelected) themeAccent else Color(0xFF9AA7B8),
-            modifier = Modifier.size(20.dp)
-        )
-        Spacer(modifier = Modifier.width(12.dp))
+        Icon(icon, contentDescription = label, tint = if (isSelected) themeAccent else palette.textSecondary, modifier = Modifier.size(19.dp))
+        Spacer(Modifier.width(10.dp))
         Text(
             text = label,
-            color = if (isSelected) Color.White else Color(0xFFC0CAD6),
+            color = if (isSelected) palette.textPrimary else palette.textSecondary,
             fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-            fontSize = 13.5.sp,
-            modifier = Modifier.weight(1f)
+            fontSize = 13.5.sp
         )
-
-        if (hasPulseBadge) {
-            Box(
-                modifier = Modifier
-                    .size(6.dp)
-                    .clip(CircleShape)
-                    .background(Color(0xFF1ED760))
-            )
-        }
     }
 }

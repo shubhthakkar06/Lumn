@@ -92,57 +92,49 @@ class PlayHistoryManager private constructor(private val context: Context) {
     }
 
     fun getMonthlyStats(userId: String, targetMonth: Int, targetYear: Int): MonthlyCapsuleStats {
-        val userRecords = getUserHistory(userId)
-        val cal = Calendar.getInstance()
-
-        val matching = userRecords.filter { record ->
-            cal.timeInMillis = record.playedAtMs
-            val m = cal.get(Calendar.MONTH) // 0-based
-            val y = cal.get(Calendar.YEAR)
-            m == targetMonth && y == targetYear
+        val coreHistory = _history.value.map {
+            com.example.musicapp.data.recommend.CorePlayedSongRecord(
+                id = it.id,
+                userId = it.userId,
+                videoId = it.videoId,
+                title = it.title,
+                artist = it.artist,
+                albumArtUrl = it.albumArtUrl,
+                playedAtMs = it.playedAtMs
+            )
         }
-
-        val totalPlays = matching.size
-        // Real listening time from the listening log; plays recorded before it existed count ~3.5 min.
-        val loggedMs = com.example.musicapp.data.recommend.ListeningLog.getInstance(context).forUser(userId).filter { e ->
-            cal.timeInMillis = e.atMs
-            cal.get(Calendar.MONTH) == targetMonth && cal.get(Calendar.YEAR) == targetYear
-        }.sumOf { it.listenedMs }
-        val totalMinutes = if (loggedMs > 0) (loggedMs / 60_000).toInt() else (totalPlays * 7) / 2
-
-        val artistCounts = matching.groupingBy { it.artist }.eachCount()
-        val topArtist = artistCounts.maxByOrNull { it.value }?.key ?: "Your Top Artist"
-
-        val songCounts = matching.groupingBy { it.videoId }.eachCount()
-        val topSongId = songCounts.maxByOrNull { it.value }?.key
-        val topRecord = matching.find { it.videoId == topSongId } ?: matching.firstOrNull()
-
-        val monthName = when (targetMonth) {
-            Calendar.JANUARY -> "January"
-            Calendar.FEBRUARY -> "February"
-            Calendar.MARCH -> "March"
-            Calendar.APRIL -> "April"
-            Calendar.MAY -> "May"
-            Calendar.JUNE -> "June"
-            Calendar.JULY -> "July"
-            Calendar.AUGUST -> "August"
-            Calendar.SEPTEMBER -> "September"
-            Calendar.OCTOBER -> "October"
-            Calendar.NOVEMBER -> "November"
-            Calendar.DECEMBER -> "December"
-            else -> "October"
+        val coreEvents = com.example.musicapp.data.recommend.ListeningLog.getInstance(context).forUser(userId).map {
+            com.example.musicapp.data.recommend.CoreListenEvent(
+                userId = it.userId,
+                videoId = it.videoId,
+                title = it.title,
+                artist = it.artist,
+                language = it.language,
+                atMs = it.atMs,
+                listenedMs = it.listenedMs,
+                durationMs = it.durationMs,
+                completed = it.completed,
+                skipped = it.skipped,
+                hourOfDay = it.hourOfDay
+            )
         }
-
+        val coreStats = com.example.musicapp.data.recommend.SoundCapsuleCalculator.computeMonthlyStats(
+            history = coreHistory,
+            listenEvents = coreEvents,
+            userId = userId,
+            targetMonth = targetMonth,
+            targetYear = targetYear
+        )
         return MonthlyCapsuleStats(
-            monthName = monthName,
-            year = targetYear,
-            totalMinutes = totalMinutes,
-            topArtist = topArtist,
-            topSongTitle = topRecord?.title ?: "Top Song",
-            topSongArtist = topRecord?.artist ?: topArtist,
-            topSongUrl = topRecord?.albumArtUrl ?: "",
-            playCount = totalPlays,
-            uniqueArtistsCount = artistCounts.size.coerceAtLeast(1)
+            monthName = coreStats.monthName,
+            year = coreStats.year,
+            totalMinutes = coreStats.totalMinutes,
+            topArtist = coreStats.topArtist,
+            topSongTitle = coreStats.topSongTitle,
+            topSongArtist = coreStats.topSongArtist,
+            topSongUrl = coreStats.topSongUrl,
+            playCount = coreStats.playCount,
+            uniqueArtistsCount = coreStats.uniqueArtistsCount.coerceAtLeast(1)
         )
     }
 

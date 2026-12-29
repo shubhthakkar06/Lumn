@@ -1,17 +1,14 @@
 package com.example.musicapp.desktop.ui
 
-import androidx.compose.animation.core.*
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -21,12 +18,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -34,9 +26,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
+import com.example.musicapp.audio.RepeatMode
+import com.example.musicapp.design.SeekbarStyle
 import com.example.musicapp.desktop.model.DesktopSong
-import kotlin.math.PI
-import kotlin.math.sin
+import com.example.musicapp.desktop.theme.RivaraDesktopPalette
 
 @Composable
 fun DesktopPlayerBar(
@@ -44,525 +37,233 @@ fun DesktopPlayerBar(
     isPlaying: Boolean,
     progressMs: Long,
     volume: Float,
+    isMuted: Boolean,
     isShuffle: Boolean,
-    isRepeat: Boolean,
+    repeatMode: RepeatMode,
     isLyricsOpen: Boolean,
     isQueueOpen: Boolean,
-    isLiked: Boolean = false,
+    isLiked: Boolean,
     isDownloaded: Boolean,
     isDownloading: Boolean,
-    themeAccent: Color,
+    seekbarStyle: SeekbarStyle,
+    palette: RivaraDesktopPalette,
     onTogglePlayPause: () -> Unit,
     onSkipNext: () -> Unit,
     onSkipPrev: () -> Unit,
     onSeek: (Long) -> Unit,
     onVolumeChange: (Float) -> Unit,
+    onToggleMute: () -> Unit,
     onToggleShuffle: () -> Unit,
-    onToggleRepeat: () -> Unit,
+    onCycleRepeat: () -> Unit,
     onToggleLyrics: () -> Unit,
     onToggleQueue: () -> Unit,
     onToggleLike: () -> Unit,
     onToggleDownload: () -> Unit,
-    onOpenEqualizer: () -> Unit = {},
-    onOpenDeviceSelector: () -> Unit = {},
-    onShareSong: () -> Unit,
+    onOpenEqualizer: () -> Unit,
+    onOpenDeviceSelector: () -> Unit,
     onOpenFullscreen: () -> Unit,
-    playbackSpeed: Float = 1.0f,
-    onSpeedChange: (Float) -> Unit = {},
-    sleepTimerRemainingSeconds: Long? = null,
-    sleepTimerLabel: String? = null,
-    onSetSleepTimerMinutes: (Int, String) -> Unit = { _, _ -> },
-    onSetSleepTimerEndOfTrack: () -> Unit = {},
-    onCancelSleepTimer: () -> Unit = {},
+    onOpenMiniPlayer: () -> Unit,
+    onArtistClick: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    var showSpeedMenu by remember { mutableStateOf(false) }
-    var showSleepTimerMenu by remember { mutableStateOf(false) }
-    val durationSeconds = currentSong?.durationSeconds ?: 180L
-    val totalMs = durationSeconds * 1000L
-    val progressFraction = if (totalMs > 0) (progressMs.toFloat() / totalMs.toFloat()).coerceIn(0f, 1f) else 0f
+    val durationMs = ((currentSong?.durationSeconds ?: 0L) * 1000L).coerceAtLeast(1000L)
+    val themeAccent = palette.accent
 
     Surface(
         modifier = modifier
             .fillMaxWidth()
-            .height(94.dp)
+            .height(96.dp)
             .drawBehind {
                 drawLine(
-                    brush = Brush.horizontalGradient(
-                        listOf(Color(0x18FFFFFF), themeAccent.copy(alpha = 0.45f), Color(0x18FFFFFF))
-                    ),
+                    color = palette.outline,
                     start = Offset(0f, 0f),
                     end = Offset(size.width, 0f),
                     strokeWidth = 1f
                 )
             },
-        color = Color(0xFF0C1018)
+        color = palette.playerBarBg
     ) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(
-                    Brush.verticalGradient(
-                        listOf(Color(0xFF131926), Color(0xFF090D14))
-                    )
-                )
-        ) {
+        BoxWithConstraints(modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 10.dp)) {
+            val compactControls = maxWidth < 1020.dp
+
             Row(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(horizontal = 20.dp, vertical = 12.dp),
+                modifier = Modifier.fillMaxSize(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                // Left Section: Album Art & Track Info (Clickable -> Opens Fullscreen Player)
+                // Left: Track Info + Like + Download
                 Row(
-                    modifier = Modifier
-                        .width(300.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .clickable(onClick = onOpenFullscreen)
-                        .padding(4.dp),
+                    modifier = Modifier.weight(0.28f),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(56.dp)
+                            .size(54.dp)
                             .clip(RoundedCornerShape(10.dp))
-                            .background(Color(0xFF1B2230)),
+                            .background(palette.surfaceRaised)
+                            .clickable(enabled = currentSong != null, onClick = onOpenFullscreen),
                         contentAlignment = Alignment.Center
                     ) {
-                        val localAsset = when {
-                            currentSong?.id == "baps_ep_aksharatitdas" || currentSong?.title?.contains("અક્ષરાતીતદાસ") == true -> "assets/aksharatitdas_episode.png"
-                            currentSong?.id == "baps_ep_uttamcharan" || currentSong?.title?.contains("ઉત્તમયોગીદાસ") == true -> "assets/uttamyogidas_episode.png"
-                            currentSong?.id == "baps_ep_atmatruptdas" || currentSong?.title?.contains("આત્મતૃપ્તદાસ") == true || currentSong?.title?.contains("Atmatruptdas") == true -> "assets/atmatruptdas_episode.png"
-                            currentSong?.id == "baps_ep_1" || currentSong?.title?.contains("Somprakashdas") == true || currentSong?.title?.contains("સોમપ્રકાશદાસ") == true -> "assets/somprakashdas_episode.png"
-                            currentSong?.albumArtUrl?.startsWith("assets/") == true -> currentSong.albumArtUrl
-                            else -> null
-                        }
-
-                        if (localAsset != null) {
-                            Image(
-                                painter = painterResource(localAsset),
-                                contentDescription = currentSong?.title,
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier.fillMaxSize()
-                            )
-                        } else if (currentSong != null && currentSong.albumArtUrl.isNotBlank()) {
-                            AsyncImage(
-                                model = currentSong.albumArtUrl,
-                                contentDescription = currentSong.title,
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier.fillMaxSize()
-                            )
+                        val art = currentSong?.albumArtUrl.orEmpty()
+                        if (art.startsWith("assets/")) {
+                            Image(painterResource(art), currentSong?.title, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                        } else if (art.isNotBlank()) {
+                            AsyncImage(model = art, contentDescription = currentSong?.title, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
                         } else {
-                            Icon(
-                                imageVector = Icons.Default.MusicNote,
-                                contentDescription = null,
-                                tint = Color(0xFF6B788A),
-                                modifier = Modifier.size(28.dp)
-                            )
+                            Icon(Icons.Default.MusicNote, contentDescription = null, tint = palette.textMuted, modifier = Modifier.size(22.dp))
                         }
                     }
 
-                    Spacer(modifier = Modifier.width(14.dp))
+                    Spacer(Modifier.width(10.dp))
 
-                    Column(modifier = Modifier.weight(1f)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                text = currentSong?.title ?: "Select a track to play",
-                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
-                                color = Color.White,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f, fill = false)
-                            )
-                            if (isPlaying && currentSong != null) {
-                                Spacer(modifier = Modifier.width(6.dp))
-                                DesktopEqualizerBars(color = themeAccent)
-                            }
-                        }
+                    Column(Modifier.weight(1f)) {
                         Text(
-                            text = currentSong?.artist ?: "Rivara Studio",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = Color(0xFF8E9BB0),
+                            text = currentSong?.title ?: "Select a track",
+                            color = palette.textPrimary,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 13.5.sp,
                             maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.clickable(enabled = currentSong != null, onClick = onOpenFullscreen)
+                        )
+                        val artistName = currentSong?.artist ?: "Rivara Desktop"
+                        Text(
+                            text = artistName,
+                            color = palette.textSecondary,
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.clickable(enabled = currentSong != null && artistName.isNotBlank()) {
+                                onArtistClick(artistName.split(",").first().trim())
+                            }
                         )
                     }
 
                     if (currentSong != null) {
-                        IconButton(onClick = onToggleLike, modifier = Modifier.size(32.dp)) {
+                        IconButton(onClick = onToggleLike, modifier = Modifier.size(30.dp)) {
                             Icon(
-                                imageVector = if (isLiked) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                                if (isLiked) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
                                 contentDescription = "Like",
-                                tint = if (isLiked) themeAccent else Color(0xFF7E8D9F),
-                                modifier = Modifier.size(20.dp)
+                                tint = if (isLiked) palette.liked else palette.textMuted,
+                                modifier = Modifier.size(18.dp)
                             )
                         }
-
-                        IconButton(onClick = onToggleDownload, modifier = Modifier.size(32.dp)) {
-                            if (isDownloading) {
-                                CircularProgressIndicator(modifier = Modifier.size(16.dp), color = themeAccent, strokeWidth = 2.dp)
-                            } else {
-                                Icon(
-                                    imageVector = if (isDownloaded) Icons.Default.CheckCircle else Icons.Default.ArrowCircleDown,
-                                    contentDescription = if (isDownloaded) "Downloaded" else "Download",
-                                    tint = if (isDownloaded) themeAccent else Color(0xFF7E8D9F),
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            }
-                        }
-                    }
-                }
-
-            // Center Section: Transport Controls & Animated Wavy Slider
-            Column(
-                modifier = Modifier.weight(1f).padding(horizontal = 28.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                // Controls Row
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(16.dp)
-                ) {
-                    IconButton(onClick = onToggleShuffle, modifier = Modifier.size(28.dp)) {
-                        Icon(
-                            Icons.Default.Shuffle,
-                            contentDescription = "Shuffle",
-                            tint = if (isShuffle) themeAccent else Color.Gray,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-                    IconButton(onClick = onSkipPrev, modifier = Modifier.size(32.dp)) {
-                        Icon(Icons.Default.SkipPrevious, contentDescription = "Previous", tint = Color.White, modifier = Modifier.size(24.dp))
-                    }
-
-                    // Play/Pause circular button
-                    Button(
-                        onClick = onTogglePlayPause,
-                        modifier = Modifier.size(46.dp),
-                        shape = CircleShape,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = themeAccent,
-                            contentColor = Color.Black
-                        ),
-                        contentPadding = PaddingValues(0.dp)
-                    ) {
-                        Icon(
-                            imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                            contentDescription = if (isPlaying) "Pause" else "Play",
-                            tint = Color.Black,
-                            modifier = Modifier.size(26.dp)
-                        )
-                    }
-
-                    IconButton(onClick = onSkipNext, modifier = Modifier.size(32.dp)) {
-                        Icon(Icons.Default.SkipNext, contentDescription = "Next", tint = Color.White, modifier = Modifier.size(24.dp))
-                    }
-                    IconButton(onClick = onToggleRepeat, modifier = Modifier.size(28.dp)) {
-                        Icon(
-                            Icons.Default.Repeat,
-                            contentDescription = "Repeat",
-                            tint = if (isRepeat) themeAccent else Color.Gray,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(6.dp))
-
-                // Wavy Scrubber Bar Row
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = formatTime(progressMs / 1000L),
-                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
-                        color = Color.Gray,
-                        modifier = Modifier.width(42.dp)
-                    )
-
-                    DesktopWavySlider(
-                        progressFraction = progressFraction,
-                        isPlaying = isPlaying,
-                        themeAccent = themeAccent,
-                        onSeekFraction = { frac ->
-                            onSeek((frac * totalMs).toLong())
-                        },
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(24.dp)
-                            .padding(horizontal = 8.dp)
-                    )
-
-                    Text(
-                        text = formatTime(durationSeconds),
-                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
-                        color = Color.Gray,
-                        modifier = Modifier.width(42.dp)
-                    )
-                }
-            }
-
-            // Right Section: Speed, Sleep Timer, Share, Lyrics, Queue, Equalizer, Volume Slider, and Fullscreen Expand
-            Row(
-                modifier = Modifier.width(440.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.End
-            ) {
-                // Playback Speed Selector Pill
-                Box {
-                    TextButton(
-                        onClick = { showSpeedMenu = true },
-                        modifier = Modifier.height(30.dp),
-                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
-                    ) {
-                        Text(
-                            text = if (playbackSpeed == 1.0f) "1x" else "${playbackSpeed}x",
-                            color = if (playbackSpeed != 1.0f) themeAccent else Color.Gray,
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                    DropdownMenu(
-                        expanded = showSpeedMenu,
-                        onDismissRequest = { showSpeedMenu = false },
-                        modifier = Modifier.background(Color(0xFF242424))
-                    ) {
-                        listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f).forEach { spd ->
-                            DropdownMenuItem(
-                                text = {
-                                    Text(
-                                        text = if (spd == 1.0f) "1.0x (Normal)" else "${spd}x",
-                                        color = if (playbackSpeed == spd) themeAccent else Color.White,
-                                        fontWeight = if (playbackSpeed == spd) FontWeight.Bold else FontWeight.Normal
+                        if (!compactControls) {
+                            IconButton(onClick = onToggleDownload, modifier = Modifier.size(30.dp)) {
+                                if (isDownloading) {
+                                    CircularProgressIndicator(Modifier.size(16.dp), color = themeAccent, strokeWidth = 2.dp)
+                                } else {
+                                    Icon(
+                                        if (isDownloaded) Icons.Default.CheckCircle else Icons.Default.ArrowCircleDown,
+                                        contentDescription = "Download",
+                                        tint = if (isDownloaded) themeAccent else palette.textMuted,
+                                        modifier = Modifier.size(18.dp)
                                     )
-                                },
-                                onClick = {
-                                    showSpeedMenu = false
-                                    onSpeedChange(spd)
                                 }
-                            )
+                            }
                         }
                     }
                 }
 
-                // Sleep Timer Button
-                Box {
-                    IconButton(onClick = { showSleepTimerMenu = true }, modifier = Modifier.size(32.dp)) {
+                // Center: Transport + Adaptive Wavy/Barcode Seekbar
+                Column(
+                    modifier = Modifier.weight(0.44f).padding(horizontal = 14.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        IconButton(onClick = onToggleShuffle, modifier = Modifier.size(28.dp)) {
+                            Icon(Icons.Default.Shuffle, contentDescription = "Shuffle", tint = if (isShuffle) themeAccent else palette.textMuted, modifier = Modifier.size(17.dp))
+                        }
+                        IconButton(onClick = onSkipPrev, modifier = Modifier.size(32.dp)) {
+                            Icon(Icons.Default.SkipPrevious, contentDescription = "Previous", tint = palette.textPrimary, modifier = Modifier.size(24.dp))
+                        }
+                        IconButton(
+                            onClick = onTogglePlayPause,
+                            modifier = Modifier.size(38.dp).clip(CircleShape).background(palette.textPrimary)
+                        ) {
+                            Icon(
+                                if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                                contentDescription = "Play/Pause",
+                                tint = palette.playerBarBg,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                        IconButton(onClick = onSkipNext, modifier = Modifier.size(32.dp)) {
+                            Icon(Icons.Default.SkipNext, contentDescription = "Next", tint = palette.textPrimary, modifier = Modifier.size(24.dp))
+                        }
+                        IconButton(onClick = onCycleRepeat, modifier = Modifier.size(28.dp)) {
+                            Icon(
+                                if (repeatMode == RepeatMode.ONE) Icons.Default.RepeatOne else Icons.Default.Repeat,
+                                contentDescription = "Repeat",
+                                tint = if (repeatMode != RepeatMode.OFF) themeAccent else palette.textMuted,
+                                modifier = Modifier.size(17.dp)
+                            )
+                        }
+                    }
+
+                    DesktopAdaptiveSeekbar(
+                        style = seekbarStyle,
+                        trackSeed = currentSong?.id ?: "rivara",
+                        progressMs = progressMs,
+                        durationMs = durationMs,
+                        isPlaying = isPlaying,
+                        activeColor = themeAccent,
+                        inactiveColor = palette.outline,
+                        thumbColor = palette.textPrimary,
+                        timeColor = palette.textMuted,
+                        onSeek = onSeek,
+                        compact = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+
+                // Right: EQ, Lyrics, Queue, Device, Mute/Volume, Mini-Player, Fullscreen
+                Row(
+                    modifier = Modifier.weight(0.28f),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.End
+                ) {
+                    IconButton(onClick = onOpenEqualizer, modifier = Modifier.size(30.dp)) {
+                        Icon(Icons.Default.Equalizer, contentDescription = "Equalizer", tint = palette.textSecondary, modifier = Modifier.size(18.dp))
+                    }
+                    IconButton(onClick = onToggleLyrics, modifier = Modifier.size(30.dp)) {
+                        Icon(Icons.Default.Lyrics, contentDescription = "Lyrics", tint = if (isLyricsOpen) themeAccent else palette.textSecondary, modifier = Modifier.size(18.dp))
+                    }
+                    IconButton(onClick = onToggleQueue, modifier = Modifier.size(30.dp)) {
+                        Icon(Icons.AutoMirrored.Filled.QueueMusic, contentDescription = "Queue", tint = if (isQueueOpen) themeAccent else palette.textSecondary, modifier = Modifier.size(18.dp))
+                    }
+                    if (!compactControls) {
+                        IconButton(onClick = onOpenDeviceSelector, modifier = Modifier.size(30.dp)) {
+                            Icon(Icons.Default.SpeakerGroup, contentDescription = "Devices", tint = palette.textSecondary, modifier = Modifier.size(17.dp))
+                        }
+                    }
+                    IconButton(onClick = onToggleMute, modifier = Modifier.size(30.dp)) {
                         Icon(
-                            imageVector = Icons.Default.Bedtime,
-                            contentDescription = "Sleep Timer",
-                            tint = if (sleepTimerLabel != null) themeAccent else Color.Gray,
+                            if (isMuted || volume <= 0.01f) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
+                            contentDescription = "Mute",
+                            tint = if (isMuted) palette.error else palette.textSecondary,
                             modifier = Modifier.size(18.dp)
                         )
                     }
-                    DropdownMenu(
-                        expanded = showSleepTimerMenu,
-                        onDismissRequest = { showSleepTimerMenu = false },
-                        modifier = Modifier.background(Color(0xFF242424))
-                    ) {
-                        DropdownMenuItem(
-                            text = { Text("SLEEP TIMER", color = Color.Gray, fontSize = 11.sp, fontWeight = FontWeight.Bold) },
-                            onClick = {},
-                            enabled = false
+                    Slider(
+                        value = if (isMuted) 0f else volume,
+                        onValueChange = onVolumeChange,
+                        modifier = Modifier.width(if (compactControls) 64.dp else 86.dp),
+                        colors = SliderDefaults.colors(
+                            thumbColor = palette.textPrimary,
+                            activeTrackColor = themeAccent,
+                            inactiveTrackColor = palette.outline
                         )
-                        val timerOpts = listOf(
-                            5 to "5 minutes",
-                            15 to "15 minutes",
-                            30 to "30 minutes",
-                            45 to "45 minutes",
-                            60 to "1 hour"
-                        )
-                        timerOpts.forEach { (mins, label) ->
-                            DropdownMenuItem(
-                                text = { Text(label, color = Color.White) },
-                                onClick = {
-                                    showSleepTimerMenu = false
-                                    onSetSleepTimerMinutes(mins, label)
-                                }
-                            )
-                        }
-                        DropdownMenuItem(
-                            text = { Text("End of track", color = Color.White) },
-                            onClick = {
-                                showSleepTimerMenu = false
-                                onSetSleepTimerEndOfTrack()
-                            }
-                        )
-                        if (sleepTimerLabel != null) {
-                            HorizontalDivider(color = Color(0xFF383838))
-                            DropdownMenuItem(
-                                text = {
-                                    val rem = sleepTimerRemainingSeconds?.let {
-                                        " (${it / 60}:${"%02d".format(it % 60)})"
-                                    }.orEmpty()
-                                    Text("Turn Off Timer$rem", color = Color(0xFFFF5252))
-                                },
-                                onClick = {
-                                    showSleepTimerMenu = false
-                                    onCancelSleepTimer()
-                                }
-                            )
-                        }
+                    )
+                    IconButton(onClick = onOpenMiniPlayer, modifier = Modifier.size(30.dp)) {
+                        Icon(Icons.Default.PictureInPictureAlt, contentDescription = "Mini Player", tint = palette.textSecondary, modifier = Modifier.size(17.dp))
+                    }
+                    IconButton(onClick = onOpenFullscreen, modifier = Modifier.size(30.dp)) {
+                        Icon(Icons.Default.Fullscreen, contentDescription = "Fullscreen", tint = palette.textPrimary, modifier = Modifier.size(20.dp))
                     }
                 }
-
-                IconButton(onClick = onShareSong, modifier = Modifier.size(32.dp)) {
-                    Icon(
-                        imageVector = Icons.Default.Share,
-                        contentDescription = "Share Track",
-                        tint = Color.Gray,
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
-
-                IconButton(onClick = onOpenEqualizer, modifier = Modifier.size(32.dp)) {
-                    Icon(
-                        imageVector = Icons.Default.Equalizer,
-                        contentDescription = "Equalizer",
-                        tint = Color.Gray,
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
-
-                IconButton(onClick = onToggleLyrics, modifier = Modifier.size(32.dp)) {
-                    Icon(
-                        imageVector = Icons.Default.Lyrics,
-                        contentDescription = "Lyrics",
-                        tint = if (isLyricsOpen) themeAccent else Color.Gray,
-                        modifier = Modifier.size(19.dp)
-                    )
-                }
-
-                IconButton(onClick = onToggleQueue, modifier = Modifier.size(32.dp)) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.QueueMusic,
-                        contentDescription = "Queue",
-                        tint = if (isQueueOpen) themeAccent else Color.Gray,
-                        modifier = Modifier.size(19.dp)
-                    )
-                }
-
-                Spacer(modifier = Modifier.width(2.dp))
-
-                IconButton(onClick = onOpenDeviceSelector, modifier = Modifier.size(30.dp)) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.VolumeUp,
-                        contentDescription = "Audio Output Device",
-                        tint = Color.Gray,
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
-
-                Slider(
-                    value = volume,
-                    onValueChange = onVolumeChange,
-                    modifier = Modifier.width(76.dp),
-                    colors = SliderDefaults.colors(
-                        thumbColor = Color.White,
-                        activeTrackColor = themeAccent,
-                        inactiveTrackColor = Color(0xFF404040)
-                    )
-                )
-
-                Spacer(modifier = Modifier.width(2.dp))
-
-                IconButton(onClick = onOpenFullscreen, modifier = Modifier.size(32.dp)) {
-                    Icon(
-                        imageVector = Icons.Default.Fullscreen,
-                        contentDescription = "Fullscreen Player",
-                        tint = Color.White,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
             }
         }
     }
-}
-
-}
-
-@Composable
-private fun DesktopWavySlider(
-    progressFraction: Float,
-    isPlaying: Boolean,
-    themeAccent: Color,
-    onSeekFraction: (Float) -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val infiniteTransition = rememberInfiniteTransition(label = "WavyPhase")
-    val wavePhase by infiniteTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = 2f * PI.toFloat(),
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 2000, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "WavePhaseAnim"
-    )
-
-    Canvas(
-        modifier = modifier
-            .pointerInput(Unit) {
-                detectTapGestures { offset ->
-                    val frac = (offset.x / size.width).coerceIn(0f, 1f)
-                    onSeekFraction(frac)
-                }
-            }
-            .pointerInput(Unit) {
-                detectDragGestures { change, _ ->
-                    val frac = (change.position.x / size.width).coerceIn(0f, 1f)
-                    onSeekFraction(frac)
-                }
-            }
-    ) {
-        val width = size.width
-        val height = size.height
-        val centerY = height / 2f
-        val playedWidth = width * progressFraction
-
-        // 1. Inactive background line
-        drawLine(
-            color = Color(0xFF404040),
-            start = Offset(playedWidth, centerY),
-            end = Offset(width, centerY),
-            strokeWidth = 4.dp.toPx(),
-            cap = StrokeCap.Round
-        )
-
-        // 2. Active wavy squiggly path
-        if (playedWidth > 0f) {
-            val wavePath = Path()
-            val waveAmplitude = if (isPlaying) 3.5.dp.toPx() else 0f
-            val waveLength = 28.dp.toPx()
-
-            var x = 0f
-            wavePath.moveTo(0f, centerY)
-            while (x <= playedWidth) {
-                val y = centerY + waveAmplitude * sin((2 * PI * (x / waveLength) - wavePhase).toFloat())
-                wavePath.lineTo(x, y)
-                x += 2f
-            }
-
-            drawPath(
-                path = wavePath,
-                color = themeAccent,
-                style = Stroke(width = 4.dp.toPx(), cap = StrokeCap.Round)
-            )
-
-            // Scrubber knob
-            drawCircle(
-                color = Color.White,
-                radius = 6.dp.toPx(),
-                center = Offset(playedWidth, centerY)
-            )
-        }
-    }
-}
-
-private fun formatTime(seconds: Long): String {
-    val m = seconds / 60
-    val s = seconds % 60
-    return "%d:%02d".format(m, s)
 }

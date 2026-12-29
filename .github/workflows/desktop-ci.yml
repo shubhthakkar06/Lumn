@@ -1,0 +1,129 @@
+name: Desktop Build & Test
+
+on:
+  push:
+    branches: ["main", "feat/desktop-*"]
+    tags:
+      - "desktop-v*"
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: desktop-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            platform: macos
+            package_task: :desktop:packageDmg
+          - os: windows-latest
+            platform: windows
+            package_task: :desktop:packageMsi
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 17 (with jpackage)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Verify or install WiX 3.x on Windows
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        run: |
+          $candle = Get-Command candle.exe -ErrorAction SilentlyContinue
+          if (-not $candle) {
+            $wixPaths = @(
+              "C:\Program Files (x86)\WiX Toolset v3.14\bin",
+              "C:\Program Files (x86)\WiX Toolset v3.11\bin",
+              "$env:WIX\bin"
+            ) | Where-Object { $_ -and (Test-Path "$_\candle.exe") }
+            if ($wixPaths.Count -gt 0) {
+              $wixBin = $wixPaths[0]
+              echo "$wixBin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+              $env:Path = "$wixBin;$env:Path"
+            } else {
+              Write-Host "WiX 3.x not found on runner PATH; installing via Chocolatey..."
+              choco install wixtoolset --no-progress -y
+              $wixBin = "C:\Program Files (x86)\WiX Toolset v3.11\bin"
+              echo "$wixBin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+              $env:Path = "$wixBin;$env:Path"
+            }
+          }
+          candle.exe -? | Select-Object -First 3
+
+      - name: Run shared :core and :desktop unit + UI render tests
+        run: ./gradlew --no-daemon --no-configuration-cache :core:test :desktop:test --rerun-tasks --info
+
+      - name: Package native desktop installer
+        run: ./gradlew --no-daemon --no-configuration-cache ${{ matrix.package_task }}
+
+      - name: Collect desktop installer artifacts
+        shell: bash
+        run: |
+          mkdir -p dist-desktop
+          if [[ "${{ matrix.platform }}" == "macos" ]]; then
+            cp desktop/build/compose/binaries/main/dmg/*.dmg dist-desktop/Rivara-macOS.dmg
+          else
+            cp desktop/build/compose/binaries/main/msi/*.msi dist-desktop/Rivara-Windows.msi
+          fi
+          ls -lh dist-desktop/
+
+      - name: Upload test reports and UI screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-reports-${{ matrix.platform }}
+          path: |
+            core/build/test-results
+            desktop/build/test-results
+            desktop/build/reports/tests
+            desktop/build/outputs/screenshots
+
+      - name: Upload desktop installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-installer-${{ matrix.platform }}
+          path: dist-desktop/*
+
+  publish-prerelease:
+    needs: [desktop]
+    if: startsWith(github.ref, 'refs/tags/desktop-v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: desktop-installer-*
+          merge-multiple: true
+          path: release-assets
+
+      - name: Upload Mac .dmg and Windows .msi to GitHub pre-release (does not modify update.json)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ls -lh release-assets/
+          PRERELEASE_FLAG=""
+          if [[ "$GITHUB_REF_NAME" == *"-rc"* ]]; then
+            PRERELEASE_FLAG="--prerelease"
+          fi
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" release-assets/* --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" release-assets/* \
+              $PRERELEASE_FLAG \
+              --title "Rivara Desktop $GITHUB_REF_NAME" \
+              --notes "Pre-release desktop verification build ($GITHUB_REF_NAME) for macOS (.dmg) and Windows (.msi). Unsigned test installers — see docs/DESKTOP_SIGNING.md for SmartScreen / Gatekeeper notes."
+          fi

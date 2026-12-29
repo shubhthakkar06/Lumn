@@ -1,5 +1,6 @@
 package com.example.musicapp.desktop.model
 
+import com.example.musicapp.data.network.SongInfo
 import kotlinx.serialization.Serializable
 
 @Serializable
@@ -16,6 +17,33 @@ data class DesktopSong(
     val description: String = "",
     val releaseDate: String = "",
     val lyrics: List<String> = emptyList()
+) {
+    fun toCoreSongInfo(): SongInfo = SongInfo(
+        videoId = id,
+        title = title,
+        artist = artist,
+        albumArtUrl = albumArtUrl,
+        audioStreamUrl = audioUrl,
+        albumName = album,
+        durationSeconds = durationSeconds,
+        isEpisode = isEpisode,
+        description = description,
+        releaseDate = releaseDate
+    )
+}
+
+fun SongInfo.toDesktopSong(isLiked: Boolean = false): DesktopSong = DesktopSong(
+    id = videoId,
+    title = title,
+    artist = artist,
+    album = albumName,
+    durationSeconds = durationSeconds,
+    albumArtUrl = albumArtUrl,
+    audioUrl = audioStreamUrl?.takeIf { isEpisode || it.startsWith("file:") || it.startsWith("/") },
+    isLiked = isLiked,
+    isEpisode = isEpisode,
+    description = description,
+    releaseDate = releaseDate
 )
 
 @Serializable
@@ -30,5 +58,5 @@ data class DesktopPlaylist(
 data class DesktopArtist(
     val name: String,
     val imageUrl: String,
-    val borderColorHex: Long = 0xFF1ED760
+    val borderColorHex: Long = 0xFF00F59BL
 )

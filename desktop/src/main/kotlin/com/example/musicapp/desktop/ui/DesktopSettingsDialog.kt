@@ -4,10 +4,11 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -19,309 +20,361 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import com.example.musicapp.design.SeekbarStyle
 import com.example.musicapp.desktop.data.DesktopDownloadManager
+import com.example.musicapp.desktop.data.DesktopPreferences
+import com.example.musicapp.desktop.data.DesktopUpdater
 import com.example.musicapp.desktop.data.DesktopUser
-import com.example.musicapp.desktop.sync.DesktopSyncService
-import com.example.musicapp.desktop.theme.DesktopAppTheme
+import com.example.musicapp.desktop.platform.DesktopPlatformIntegration
 import com.example.musicapp.desktop.theme.DesktopThemeManager
+import com.example.musicapp.desktop.theme.RivaraDesktopPalette
+import kotlinx.coroutines.launch
 
 @Composable
-fun DesktopSettingsDialog(
-    themeAccent: Color,
+fun DesktopSettingsContent(
+    palette: RivaraDesktopPalette,
     currentUser: DesktopUser?,
     downloadManager: DesktopDownloadManager,
     onOpenEqualizer: () -> Unit,
     onOpenDeviceSelector: () -> Unit,
-    onOpenSoundCapsule: () -> Unit,
     onOpenAuth: () -> Unit,
-    onOpenSync: () -> Unit = {},
-    onDismiss: () -> Unit
+    onOpenSync: () -> Unit,
+    onToast: (String) -> Unit,
+    onCloseDialog: (() -> Unit)? = null
 ) {
     val currentTheme by DesktopThemeManager.currentTheme.collectAsState()
+    val isDarkMode by DesktopThemeManager.isDarkMode.collectAsState()
+    val prefs by DesktopPreferences.config.collectAsState()
     val isOfflineOnly by downloadManager.isOfflineOnly.collectAsState()
-    var streamQuality by remember { mutableStateOf("320 kbps (High Quality)") }
-    var cacheClearedToast by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
 
-    Dialog(onDismissRequest = onDismiss) {
-        Surface(
-            modifier = Modifier
-                .width(540.dp)
-                .wrapContentHeight(),
-            shape = RoundedCornerShape(20.dp),
-            color = Color(0xFF1E1E1E),
-            tonalElevation = 8.dp
+    var updateStatus by remember { mutableStateOf<String?>(null) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(16.dp)
+    ) {
+        // Account & Sync card
+        Card(
+            shape = RoundedCornerShape(14.dp),
+            colors = CardDefaults.cardColors(containerColor = palette.surfaceRaised),
+            modifier = Modifier.fillMaxWidth()
         ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(24.dp)
-            ) {
-                // Header
+            Row(modifier = Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    Modifier.size(44.dp).clip(CircleShape).background(palette.accent),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(currentUser?.avatarLetter ?: "G", color = Color.Black, fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                }
+                Spacer(Modifier.width(14.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(currentUser?.name ?: "Guest Listener", color = palette.textPrimary, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                    val email = currentUser?.email.orEmpty()
+                    Text(
+                        text = if (email.isNotBlank()) "$email • Cloud Sync Ready" else "Local profile • Sign in for Cloud Sync",
+                        color = if (email.isNotBlank()) palette.accent else palette.textSecondary,
+                        fontSize = 12.sp
+                    )
+                }
+                OutlinedButton(onClick = { onCloseDialog?.invoke(); onOpenSync() }) {
+                    Text("Sync Hub", color = palette.accent, fontSize = 12.sp)
+                }
+                Spacer(Modifier.width(8.dp))
+                Button(
+                    onClick = { onCloseDialog?.invoke(); onOpenAuth() },
+                    colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = Color.Black)
+                ) {
+                    Text("Account", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                }
+            }
+        }
+
+        // Appearance: Light/Dark + 6 Phone Presets + Seekbar Style
+        Card(
+            shape = RoundedCornerShape(14.dp),
+            colors = CardDefaults.cardColors(containerColor = palette.surfaceRaised),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text("APPEARANCE & THEME PRESETS", color = palette.textMuted, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Box(
-                            modifier = Modifier
-                                .size(36.dp)
-                                .clip(CircleShape)
-                                .background(themeAccent.copy(alpha = 0.2f)),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(Icons.Default.Settings, contentDescription = null, tint = themeAccent, modifier = Modifier.size(20.dp))
-                        }
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Column {
-                            Text("Settings", style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold), color = Color.White)
-                            Text("Themes, Audio Quality & Device Controls", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
-                        }
-                    }
-
-                    IconButton(onClick = onDismiss, modifier = Modifier.size(28.dp)) {
-                        Icon(Icons.Default.Close, contentDescription = "Close", tint = Color.Gray)
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(16.dp))
-
-                // Profile & Cloud Sync Card
-                Card(
-                    shape = RoundedCornerShape(14.dp),
-                    colors = CardDefaults.cardColors(containerColor = Color(0xFF252528)),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(
-                        modifier = Modifier.padding(14.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(44.dp)
-                                .clip(CircleShape)
-                                .background(themeAccent),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(currentUser?.avatarLetter ?: "U", color = Color.Black, fontWeight = FontWeight.Bold, fontSize = 18.sp)
-                        }
-                        Spacer(modifier = Modifier.width(14.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(currentUser?.name ?: "Guest Listener", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                            val isGoogle = currentUser?.email?.isNotBlank() == true
-                            Text(
-                                text = if (isGoogle) "${currentUser?.email} • Google Connected" else "Guest mode • Local only",
-                                color = if (isGoogle) Color(0xFF1ED760) else Color.Gray,
-                                fontSize = 12.sp
-                            )
-                            if (isGoogle) {
-                                Text(
-                                    text = "Cross-Device Sync Active on port ${DesktopSyncService.SYNC_PORT}",
-                                    color = Color(0xFF4285F4),
-                                    fontSize = 11.sp
-                                )
-                            }
-                        }
-                        Column(horizontalAlignment = Alignment.End) {
-                            Button(
-                                onClick = {
-                                    onDismiss()
-                                    onOpenSync()
-                                },
-                                colors = ButtonDefaults.buttonColors(containerColor = themeAccent.copy(alpha = 0.2f)),
-                                border = androidx.compose.foundation.BorderStroke(1.dp, themeAccent),
-                                shape = RoundedCornerShape(20.dp),
-                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
-                            ) {
-                                Icon(Icons.Default.Sync, contentDescription = null, tint = themeAccent, modifier = Modifier.size(14.dp))
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text("Sync Hub", color = themeAccent, fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                            }
-                            Spacer(modifier = Modifier.height(6.dp))
-                            TextButton(
-                                onClick = {
-                                    onDismiss()
-                                    onOpenAuth()
-                                },
-                                contentPadding = PaddingValues(0.dp)
-                            ) {
-                                Text("Edit Profile Name", color = themeAccent, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
-                            }
-                        }
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(16.dp))
-
-                // 1. Theme Selection
-                Text("APP ACCENT THEME", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold, letterSpacing = 1.sp), color = Color.Gray)
-                Spacer(modifier = Modifier.height(8.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    DesktopAppTheme.entries.forEach { theme ->
-                        val isSelected = theme == currentTheme
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(44.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(Color(0xFF282828))
-                                .border(
-                                    2.dp,
-                                    if (isSelected) theme.primaryColor else Color.Transparent,
-                                    RoundedCornerShape(10.dp)
-                                )
-                                .clickable { DesktopThemeManager.setTheme(theme) },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(16.dp)
-                                        .clip(CircleShape)
-                                        .background(theme.primaryColor)
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(
-                                    text = theme.displayName.split(" ").last(),
-                                    color = if (isSelected) Color.White else Color.Gray,
-                                    fontSize = 11.5.sp,
-                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
-                                )
-                            }
-                        }
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(20.dp))
-
-                // 2. Audio Streaming Quality
-                Text("STREAMING QUALITY", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold, letterSpacing = 1.sp), color = Color.Gray)
-                Spacer(modifier = Modifier.height(8.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    listOf("320 kbps (High Quality)", "160 kbps (Normal)", "96 kbps (Data Saver)").forEach { q ->
-                        val isSel = q == streamQuality
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(if (isSel) themeAccent.copy(alpha = 0.15f) else Color(0xFF252525))
-                                .border(1.dp, if (isSel) themeAccent else Color(0xFF333333), RoundedCornerShape(10.dp))
-                                .clickable { streamQuality = q }
-                                .padding(vertical = 10.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = q.split(" ").first(),
-                                color = if (isSel) themeAccent else Color.White,
-                                fontSize = 12.sp,
-                                fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium
-                            )
-                        }
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(20.dp))
-
-                // 3. Audio Equalizer & Output Device Buttons
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Button(
-                        onClick = {
-                            onDismiss()
-                            onOpenEqualizer()
-                        },
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2A2A2A)),
-                        modifier = Modifier.weight(1f),
-                        shape = RoundedCornerShape(12.dp)
-                    ) {
-                        Icon(Icons.Default.Equalizer, contentDescription = null, tint = themeAccent, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text("Equalizer", color = Color.White, fontSize = 13.sp)
-                    }
-
-                    Button(
-                        onClick = {
-                            onDismiss()
-                            onOpenDeviceSelector()
-                        },
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2A2A2A)),
-                        modifier = Modifier.weight(1f),
-                        shape = RoundedCornerShape(12.dp)
-                    ) {
-                        Icon(Icons.AutoMirrored.Filled.VolumeUp, contentDescription = null, tint = themeAccent, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text("Output Device", color = Color.White, fontSize = 13.sp)
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(20.dp))
-
-                // 4. Offline Mode Switch
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(Color(0xFF252525))
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column {
-                        Text("Offline Mode Only", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-                        Text("Only play songs downloaded to this Mac", color = Color.Gray, fontSize = 12.sp)
+                        Text("Dark Theme", color = palette.textPrimary, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                        Text("Switch between Dark Obsidian and crisp Light canvas", color = palette.textSecondary, fontSize = 12.sp)
                     }
-                    Switch(
-                        checked = isOfflineOnly,
-                        onCheckedChange = { downloadManager.toggleOfflineOnly() },
-                        colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = themeAccent)
-                    )
+                    Switch(checked = isDarkMode, onCheckedChange = { DesktopThemeManager.setDarkMode(it) })
                 }
 
-                Spacer(modifier = Modifier.height(14.dp))
+                @OptIn(ExperimentalLayoutApi::class)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    DesktopThemeManager.presets.forEach { preset ->
+                        val selected = currentTheme.id.equals(preset.id, ignoreCase = true)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(18.dp))
+                                .background(if (selected) preset.primaryColor.copy(alpha = 0.2f) else palette.surface)
+                                .border(1.dp, if (selected) preset.primaryColor else palette.outline, RoundedCornerShape(18.dp))
+                                .clickable { DesktopThemeManager.setTheme(preset) }
+                                .padding(horizontal = 12.dp, vertical = 7.dp)
+                        ) {
+                            Box(Modifier.size(12.dp).clip(CircleShape).background(preset.primaryColor))
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = preset.id,
+                                color = palette.textPrimary,
+                                fontSize = 12.5.sp,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                            )
+                        }
+                    }
+                }
 
-                // 5. Cache Clear & Account Section
+                HorizontalDivider(color = palette.outline.copy(alpha = 0.5f))
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    TextButton(onClick = {
-                        downloadManager.clearAllDownloads()
-                        cacheClearedToast = true
-                    }) {
-                        Icon(Icons.Default.DeleteOutline, contentDescription = null, tint = Color(0xFFFF5252), modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(if (cacheClearedToast) "Cache Cleared!" else "Clear Audio Cache", color = if (cacheClearedToast) themeAccent else Color(0xFFFF5252), fontSize = 12.5.sp)
+                    Column(Modifier.weight(1f)) {
+                        Text("Player Seekbar Style", color = palette.textPrimary, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                        Text("Choose animated wave or song-barcode progress bar", color = palette.textSecondary, fontSize = 12.sp)
                     }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        SeekbarStyle.entries.forEach { st ->
+                            val sel = prefs.playback.seekbarStyle == st
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(if (sel) palette.accent else palette.surface)
+                                    .border(1.dp, if (sel) palette.accent else palette.outline, RoundedCornerShape(14.dp))
+                                    .clickable { DesktopPreferences.setSeekbarStyle(st) }
+                                    .padding(horizontal = 12.dp, vertical = 6.dp)
+                            ) {
+                                Text(st.label, color = if (sel) Color.Black else palette.textPrimary, fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+                            }
+                        }
+                    }
+                }
+            }
+        }
 
-                    TextButton(onClick = {
-                        onDismiss()
-                        onOpenAuth()
-                    }) {
-                        Icon(Icons.Default.AccountCircle, contentDescription = null, tint = themeAccent, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(currentUser?.name ?: "Switch Account", color = Color.White, fontSize = 12.5.sp)
+        // Playback & Audio Quality
+        Card(
+            shape = RoundedCornerShape(14.dp),
+            colors = CardDefaults.cardColors(containerColor = palette.surfaceRaised),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text("AUDIO & PLAYBACK", color = palette.textMuted, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Streaming Quality", color = palette.textPrimary, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                        Text("Preferred bitrate tier when resolving streams", color = palette.textSecondary, fontSize = 12.sp)
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf("Normal", "High", "Very high").forEach { tier ->
+                            val sel = prefs.playback.streamingQuality.equals(tier, ignoreCase = true)
+                            Box(
+                                Modifier.clip(RoundedCornerShape(12.dp))
+                                    .background(if (sel) palette.accent else palette.surface)
+                                    .clickable { DesktopPreferences.updatePlayback { it.copy(streamingQuality = tier) } }
+                                    .padding(horizontal = 10.dp, vertical = 5.dp)
+                            ) { Text(tier, color = if (sel) Color.Black else palette.textPrimary, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold) }
+                        }
                     }
                 }
 
-                Spacer(modifier = Modifier.height(14.dp))
+                SettingsToggleRow(
+                    title = "Gapless Playback",
+                    subtitle = "Pre-open next track and maintain hardware stream continuity",
+                    checked = prefs.playback.gaplessPlayback,
+                    palette = palette,
+                    onCheckedChange = { v -> DesktopPreferences.updatePlayback { it.copy(gaplessPlayback = v) } }
+                )
 
-                Button(
-                    onClick = onDismiss,
-                    colors = ButtonDefaults.buttonColors(containerColor = themeAccent, contentColor = Color.Black),
-                    shape = RoundedCornerShape(20.dp),
-                    modifier = Modifier.align(Alignment.End)
+                SettingsToggleRow(
+                    title = "Autoplay Smart Radio",
+                    subtitle = "Queue taste-matched tracks automatically when the queue runs low",
+                    checked = prefs.playback.autoplay,
+                    palette = palette,
+                    onCheckedChange = { v -> DesktopPreferences.updatePlayback { it.copy(autoplay = v) } }
+                )
+
+                SettingsToggleRow(
+                    title = "Offline Mode",
+                    subtitle = "Play only downloaded or local files without network requests",
+                    checked = isOfflineOnly,
+                    palette = palette,
+                    onCheckedChange = { downloadManager.setOfflineOnly(it) }
+                )
+
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedButton(onClick = { onCloseDialog?.invoke(); onOpenEqualizer() }) {
+                        Icon(Icons.Default.Equalizer, contentDescription = null, tint = palette.accent, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Rivara Sound & EQ", color = palette.textPrimary)
+                    }
+                    OutlinedButton(onClick = { onCloseDialog?.invoke(); onOpenDeviceSelector() }) {
+                        Icon(Icons.Default.Speaker, contentDescription = null, tint = palette.accent, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Audio Output Device", color = palette.textPrimary)
+                    }
+                }
+            }
+        }
+
+        // Desktop System & Storage
+        Card(
+            shape = RoundedCornerShape(14.dp),
+            colors = CardDefaults.cardColors(containerColor = palette.surfaceRaised),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text("DESKTOP, STORAGE & UPDATES", color = palette.textMuted, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Downloads Folder", color = palette.textPrimary, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                        Text(downloadManager.downloadDir.absolutePath, color = palette.textSecondary, fontSize = 11.5.sp)
+                    }
+                    OutlinedButton(onClick = {
+                        DesktopPlatformIntegration.chooseDownloadsFolder(downloadManager.downloadDir) { chosen ->
+                            DesktopPreferences.setDownloadsDir(chosen)
+                            onToast("Downloads folder updated")
+                        }
+                    }) {
+                        Text("Change Folder", color = palette.accent, fontSize = 12.sp)
+                    }
+                }
+
+                SettingsToggleRow(
+                    title = "Launch at Login",
+                    subtitle = "Start Rivara automatically when you log into your computer",
+                    checked = prefs.playback.launchAtLogin,
+                    palette = palette,
+                    onCheckedChange = { enabled ->
+                        val ok = DesktopPreferences.setLaunchAtLogin(enabled)
+                        onToast(if (ok) "Login startup updated" else "Preference saved (apply manually if blocked by OS)")
+                    }
+                )
+
+                SettingsToggleRow(
+                    title = "Track Change Notifications",
+                    subtitle = "Show native desktop banner notifications on new tracks",
+                    checked = prefs.showNotifications,
+                    palette = palette,
+                    onCheckedChange = { v -> DesktopPreferences.update { it.copy(showNotifications = v) } }
+                )
+
+                SettingsToggleRow(
+                    title = "Minimize to Tray on Close",
+                    subtitle = "Keep playback alive in menu bar / system tray when closing window",
+                    checked = prefs.minimizeToTrayOnClose,
+                    palette = palette,
+                    onCheckedChange = { v -> DesktopPreferences.update { it.copy(minimizeToTrayOnClose = v) } }
+                )
+
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Column {
+                        Text("Rivara Desktop v${DesktopPreferences.APP_VERSION_NAME}", color = palette.textPrimary, fontWeight = FontWeight.SemiBold, fontSize = 13.5.sp)
+                        Text(updateStatus ?: "Check GitHub manifest for desktop updates", color = palette.textSecondary, fontSize = 11.5.sp)
+                    }
+                    Button(
+                        onClick = {
+                            updateStatus = "Checking..."
+                            scope.launch {
+                                val upd = DesktopUpdater.checkForUpdate()
+                                if (upd != null) {
+                                    updateStatus = "Update v${upd.versionName} available!"
+                                    DesktopUpdater.openDownloadPage(upd.downloadUrl)
+                                } else {
+                                    updateStatus = "You are on the latest desktop release."
+                                }
+                            }
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = Color.Black)
+                    ) {
+                        Text("Check Updates", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsToggleRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    palette: RivaraDesktopPalette,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(Modifier.weight(1f).padding(end = 12.dp)) {
+            Text(title, color = palette.textPrimary, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+            Text(subtitle, color = palette.textSecondary, fontSize = 12.sp)
+        }
+        Switch(checked = checked, onCheckedChange = onCheckedChange)
+    }
+}
+
+@Composable
+fun DesktopSettingsDialog(
+    palette: RivaraDesktopPalette,
+    currentUser: DesktopUser?,
+    downloadManager: DesktopDownloadManager,
+    onOpenEqualizer: () -> Unit,
+    onOpenDeviceSelector: () -> Unit,
+    onOpenAuth: () -> Unit,
+    onOpenSync: () -> Unit,
+    onToast: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            modifier = Modifier.width(640.dp).heightIn(max = 760.dp),
+            shape = RoundedCornerShape(20.dp),
+            color = palette.surface,
+            border = androidx.compose.foundation.BorderStroke(1.dp, palette.outline)
+        ) {
+            Column(Modifier.padding(24.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("Done", fontWeight = FontWeight.Bold)
+                    Text("Settings", style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold), color = palette.textPrimary)
+                    IconButton(onClick = onDismiss) {
+                        Icon(Icons.Default.Close, contentDescription = "Close", tint = palette.textSecondary)
+                    }
                 }
+                Spacer(Modifier.height(12.dp))
+                DesktopSettingsContent(
+                    palette = palette,
+                    currentUser = currentUser,
+                    downloadManager = downloadManager,
+                    onOpenEqualizer = onOpenEqualizer,
+                    onOpenDeviceSelector = onOpenDeviceSelector,
+                    onOpenAuth = onOpenAuth,
+                    onOpenSync = onOpenSync,
+                    onToast = onToast,
+                    onCloseDialog = onDismiss
+                )
             }
         }
     }

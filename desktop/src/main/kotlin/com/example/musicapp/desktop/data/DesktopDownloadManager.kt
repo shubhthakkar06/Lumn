@@ -1,5 +1,6 @@
 package com.example.musicapp.desktop.data
 
+import com.example.musicapp.data.network.ResumableHttpDownloader
 import com.example.musicapp.desktop.model.DesktopSong
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -7,26 +8,25 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
-import okhttp3.OkHttpClient
-import okhttp3.Request
 import java.io.File
-import java.io.FileOutputStream
 
 class DesktopDownloadManager(
     private val musicRepository: DesktopMusicRepository = DesktopMusicRepository()
 ) {
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
-    private val httpClient = OkHttpClient()
     private val json = Json { ignoreUnknownKeys = true; prettyPrint = true }
 
-    val downloadDir = File(System.getProperty("user.home"), ".rivara/downloads").apply { mkdirs() }
-    private val metadataFile = File(downloadDir, "downloaded_songs.json")
-    private val settingsFile = File(downloadDir, "offline_settings.json")
+    val downloadDir: File
+        get() = DesktopPreferences.effectiveDownloadsDir()
+
+    private val metadataFile: File
+        get() = File(DesktopPreferences.appHomeDir, "downloaded_songs.json")
 
     private val _downloadedSongs = MutableStateFlow<List<DesktopSong>>(emptyList())
     val downloadedSongs: StateFlow<List<DesktopSong>> = _downloadedSongs.asStateFlow()
@@ -34,29 +34,29 @@ class DesktopDownloadManager(
     private val _downloadingIds = MutableStateFlow<Set<String>>(emptySet())
     val downloadingIds: StateFlow<Set<String>> = _downloadingIds.asStateFlow()
 
-    private val _isOfflineOnly = MutableStateFlow(false)
+    private val _downloadProgress = MutableStateFlow<Map<String, Float>>(emptyMap())
+    val downloadProgress: StateFlow<Map<String, Float>> = _downloadProgress.asStateFlow()
+
+    private val _isOfflineOnly = MutableStateFlow(DesktopPreferences.config.value.offlineMode)
     val isOfflineOnly: StateFlow<Boolean> = _isOfflineOnly.asStateFlow()
 
     private val downloadSemaphore = Semaphore(3)
 
     init {
         loadMetadata()
-        loadSettings()
     }
 
     fun toggleOfflineOnly() {
-        _isOfflineOnly.value = !_isOfflineOnly.value
-        saveSettings()
+        setOfflineOnly(!_isOfflineOnly.value)
     }
 
     fun setOfflineOnly(enabled: Boolean) {
         _isOfflineOnly.value = enabled
-        saveSettings()
+        DesktopPreferences.update { it.copy(offlineMode = enabled) }
     }
 
-    fun getDownloadedSong(songId: String): DesktopSong? {
-        return _downloadedSongs.value.firstOrNull { it.id == songId }
-    }
+    fun getDownloadedSong(songId: String): DesktopSong? =
+        _downloadedSongs.value.firstOrNull { it.id == songId }
 
     fun getDownloadedFilePath(songId: String): String? {
         val downloaded = _downloadedSongs.value.firstOrNull { it.id == songId }
@@ -64,21 +64,17 @@ class DesktopDownloadManager(
         if (path != null && File(path).exists() && File(path).length() > 50_000) {
             return path
         }
-        val safeId = songId.replace(Regex("[^a-zA-Z0-9_]"), "_")
-        val m4a = File(downloadDir, "$safeId.m4a")
-        if (m4a.exists() && m4a.length() > 50_000) return m4a.absolutePath
-        val mp3 = File(downloadDir, "$safeId.mp3")
-        if (mp3.exists() && mp3.length() > 50_000) return mp3.absolutePath
-        return null
+        val safeId = safeName(songId)
+        val dir = downloadDir
+        return listOf("m4a", "mp3", "webm", "ogg", "aac", "flac", "wav")
+            .map { ext -> File(dir, "$safeId.$ext") }
+            .firstOrNull { it.exists() && it.length() > 50_000 }
+            ?.absolutePath
     }
 
-    fun isDownloaded(songId: String): Boolean {
-        return getDownloadedFilePath(songId) != null
-    }
+    fun isDownloaded(songId: String): Boolean = getDownloadedFilePath(songId) != null
 
-    fun isDownloading(songId: String): Boolean {
-        return _downloadingIds.value.contains(songId)
-    }
+    fun isDownloading(songId: String): Boolean = _downloadingIds.value.contains(songId)
 
     fun downloadPlaylist(songs: List<DesktopSong>) {
         songs.forEach { song ->
@@ -90,95 +86,100 @@ class DesktopDownloadManager(
 
     fun removePlaylistDownloads(songs: List<DesktopSong>) {
         val songIds = songs.map { it.id }.toSet()
-        val toRemove = _downloadedSongs.value.filter { it.id in songIds }
-        toRemove.forEach { song ->
-            val safeId = song.id.replace(Regex("[^a-zA-Z0-9_]"), "_")
-            File(downloadDir, "$safeId.mp3").delete()
-            File(downloadDir, "$safeId.m4a").delete()
-            if (!song.audioUrl.isNullOrBlank()) {
-                val f = File(song.audioUrl)
-                if (f.exists()) f.delete()
-            }
+        _downloadedSongs.value.filter { it.id in songIds }.forEach { song ->
+            deleteFilesFor(song.id, song.audioUrl)
         }
         _downloadedSongs.value = _downloadedSongs.value.filter { it.id !in songIds }
         saveMetadata()
     }
 
-    fun isPlaylistDownloaded(songs: List<DesktopSong>): Boolean {
-        if (songs.isEmpty()) return false
-        return songs.all { isDownloaded(it.id) }
-    }
+    fun isPlaylistDownloaded(songs: List<DesktopSong>): Boolean =
+        songs.isNotEmpty() && songs.all { isDownloaded(it.id) }
 
-    fun isPlaylistDownloading(songs: List<DesktopSong>): Boolean {
-        return songs.any { isDownloading(it.id) }
-    }
+    fun isPlaylistDownloading(songs: List<DesktopSong>): Boolean =
+        songs.any { isDownloading(it.id) }
 
-    fun getDownloadedCount(songs: List<DesktopSong>): Int {
-        return songs.count { isDownloaded(it.id) }
-    }
+    fun getDownloadedCount(songs: List<DesktopSong>): Int =
+        songs.count { isDownloaded(it.id) }
 
     fun downloadSong(song: DesktopSong, onComplete: ((Boolean) -> Unit)? = null) {
         if (isDownloaded(song.id) || isDownloading(song.id)) return
-
-        _downloadingIds.value = _downloadingIds.value + song.id
+        _downloadingIds.update { it + song.id }
+        _downloadProgress.update { it + (song.id to 0.02f) }
 
         scope.launch {
+            var success = false
             try {
                 downloadSemaphore.withPermit {
-                    var streamUrl = song.audioUrl
-                    if (streamUrl.isNullOrBlank()) {
-                        streamUrl = musicRepository.resolveAudioUrl(song)
-                    }
+                    val dir = downloadDir
+                    val safeId = safeName(song.id)
+                    val partialFile = File(dir, "$safeId.partial")
 
-                    if (streamUrl.isNullOrBlank()) {
-                        _downloadingIds.value = _downloadingIds.value - song.id
-                        onComplete?.invoke(false)
-                        return@withPermit
-                    }
+                    val result = ResumableHttpDownloader.downloadWithRetries(
+                        urlCandidates = {
+                            buildList {
+                                song.audioUrl?.takeIf { it.startsWith("http") && song.isEpisode }?.let(::add)
+                                musicRepository.resolveAudioUrl(song, forDownload = true)?.let(::add)
+                                musicRepository.resolveFallbackAudioUrl(song, forDownload = true)?.let(::add)
+                                song.audioUrl?.takeIf { it.startsWith("http") }?.let(::add)
+                            }.distinct()
+                        },
+                        partialFile = partialFile,
+                        onProgress = { p -> _downloadProgress.update { it + (song.id to p) } }
+                    )
 
-                    val safeId = song.id.replace(Regex("[^a-zA-Z0-9_]"), "_")
-                    val isMp3 = streamUrl.contains(".mp3", ignoreCase = true)
-                    val ext = if (isMp3) "mp3" else "m4a"
-                    val targetFile = File(downloadDir, "$safeId.$ext")
-
-                    val req = Request.Builder()
-                        .url(streamUrl)
-                        .header("User-Agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)")
-                        .build()
-
-                    val res = httpClient.newCall(req).execute()
-                    if (res.isSuccessful) {
-                        res.body?.byteStream()?.use { input ->
-                            FileOutputStream(targetFile).use { output ->
-                                input.copyTo(output)
-                            }
+                    if (result != null) {
+                        val (ext, _) = result
+                        val targetFile = File(dir, "$safeId.$ext")
+                        if (targetFile.exists()) targetFile.delete()
+                        if (partialFile.renameTo(targetFile)) {
+                            val offlineSong = song.copy(audioUrl = targetFile.absolutePath)
+                            _downloadedSongs.update { list -> list.filter { it.id != song.id } + offlineSong }
+                            saveMetadata()
+                            success = true
+                        } else {
+                            partialFile.delete()
                         }
-
-                        val offlineSong = song.copy(
-                            audioUrl = targetFile.absolutePath
-                        )
-                        val updated = _downloadedSongs.value.filter { it.id != song.id } + offlineSong
-                        _downloadedSongs.value = updated
-                        saveMetadata()
-                        _downloadingIds.value = _downloadingIds.value - song.id
-                        onComplete?.invoke(true)
                     } else {
-                        _downloadingIds.value = _downloadingIds.value - song.id
-                        onComplete?.invoke(false)
+                        partialFile.delete()
                     }
                 }
             } catch (e: Exception) {
                 e.printStackTrace()
-                _downloadingIds.value = _downloadingIds.value - song.id
-                onComplete?.invoke(false)
+            } finally {
+                _downloadingIds.update { it - song.id }
+                _downloadProgress.update { it - song.id }
+                onComplete?.invoke(success)
             }
         }
     }
 
+    /** Creates a local DesktopSong entry for a user-dropped local audio file without copying unnecessarily. */
+    fun registerLocalAudioFile(file: File): DesktopSong? {
+        if (!file.exists() || !file.isFile || file.length() < 4096) return null
+        val ext = file.extension.lowercase()
+        if (ext !in setOf("mp3", "m4a", "flac", "wav", "ogg", "opus", "aac", "webm")) return null
+        val baseTitle = file.nameWithoutExtension
+        val parts = baseTitle.split(" - ", limit = 2)
+        val artist = if (parts.size == 2) parts[0].trim() else "Local File"
+        val title = if (parts.size == 2) parts[1].trim() else baseTitle
+        val id = "local_${file.absolutePath.hashCode().toUInt()}"
+        val song = DesktopSong(
+            id = id,
+            title = title,
+            artist = artist,
+            album = file.parentFile?.name.orEmpty().ifBlank { "Local Files" },
+            durationSeconds = 0L,
+            audioUrl = file.absolutePath
+        )
+        _downloadedSongs.update { list -> list.filter { it.id != song.id } + song }
+        saveMetadata()
+        return song
+    }
+
     fun removeDownload(songId: String) {
-        val safeId = songId.replace(Regex("[^a-zA-Z0-9_]"), "_")
-        File(downloadDir, "$safeId.mp3").delete()
-        File(downloadDir, "$safeId.m4a").delete()
+        val existing = _downloadedSongs.value.firstOrNull { it.id == songId }
+        deleteFilesFor(songId, existing?.audioUrl)
         _downloadedSongs.value = _downloadedSongs.value.filter { it.id != songId }
         saveMetadata()
     }
@@ -189,40 +190,31 @@ class DesktopDownloadManager(
         saveMetadata()
     }
 
-    private fun loadMetadata() {
-        try {
-            if (metadataFile.exists()) {
-                val list = json.decodeFromString<List<DesktopSong>>(metadataFile.readText())
-                // Verify file still exists on disk
-                val valid = list.filter {
-                    val url = it.audioUrl
-                    url != null && File(url).exists()
-                }
-                _downloadedSongs.value = valid
-            }
-        } catch (_: Exception) {
-            _downloadedSongs.value = emptyList()
+    private fun deleteFilesFor(songId: String, storedPath: String?) {
+        val safeId = safeName(songId)
+        listOf("mp3", "m4a", "webm", "ogg", "aac", "partial").forEach { ext ->
+            File(downloadDir, "$safeId.$ext").delete()
+        }
+        if (!storedPath.isNullOrBlank() && !songId.startsWith("local_")) {
+            val f = File(storedPath)
+            if (f.exists() && f.parentFile == downloadDir) f.delete()
         }
     }
 
-    private fun saveMetadata() {
-        try {
-            metadataFile.writeText(json.encodeToString(_downloadedSongs.value))
-        } catch (_: Exception) {}
-    }
+    private fun safeName(songId: String): String = songId.replace(Regex("[^a-zA-Z0-9_-]"), "_")
 
-    private fun loadSettings() {
-        try {
-            if (settingsFile.exists()) {
-                val text = settingsFile.readText().trim()
-                _isOfflineOnly.value = text.toBooleanStrictOrNull() ?: false
+    private fun loadMetadata() {
+        val legacyMeta = File(File(DesktopPreferences.appHomeDir, "downloads"), "downloaded_songs.json")
+        val target = if (metadataFile.exists()) metadataFile else legacyMeta
+        runCatching {
+            if (target.exists()) {
+                val list = json.decodeFromString<List<DesktopSong>>(target.readText())
+                _downloadedSongs.value = list.filter { it.audioUrl != null && File(it.audioUrl).exists() }
             }
-        } catch (_: Exception) {}
+        }.onFailure { _downloadedSongs.value = emptyList() }
     }
 
-    private fun saveSettings() {
-        try {
-            settingsFile.writeText(_isOfflineOnly.value.toString())
-        } catch (_: Exception) {}
+    private fun saveMetadata() {
+        runCatching { metadataFile.writeText(json.encodeToString(_downloadedSongs.value)) }
     }
 }

@@ -1,192 +1,104 @@
 package com.example.musicapp.desktop.data
 
-import com.example.musicapp.data.catalog.Podcasts
-import com.example.musicapp.data.catalog.SaavnCatalog
+import com.example.musicapp.data.catalog.ArtistPage
+import com.example.musicapp.data.catalog.ChannelRef
+import com.example.musicapp.data.catalog.ShowRef
 import com.example.musicapp.data.network.SongInfo
-import com.example.musicapp.data.provider.ProviderRouter
+import com.example.musicapp.data.provider.DefaultMusicCatalogGateway
+import com.example.musicapp.data.provider.MusicCatalogGateway
+import com.example.musicapp.data.provider.StreamQuality
 import com.example.musicapp.data.provider.StreamResult
 import com.example.musicapp.desktop.model.DesktopSong
+import com.example.musicapp.desktop.model.toDesktopSong
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.json.*
-import okhttp3.OkHttpClient
-import okhttp3.Request
-import java.net.URLEncoder
-import java.util.concurrent.TimeUnit
+import java.io.File
 
 data class SyncedLyricLine(val timestampMs: Long, val text: String)
 
 /**
- * Desktop music data. Search, stream resolution, matching and charts come from the shared
- * `:core` module, the same code the phone app uses.
+ * Desktop music repository backed by `:core`'s [MusicCatalogGateway] (shared provider routing,
+ * persistent TTL cache, InnerTube fast resolution, artist/album/show catalogs, and LRCLIB).
  */
-class DesktopMusicRepository {
-
-    private val httpClient = OkHttpClient.Builder()
-        .connectTimeout(12, TimeUnit.SECONDS)
-        .readTimeout(15, TimeUnit.SECONDS)
-        .build()
-
-    private val json = Json { ignoreUnknownKeys = true }
-    private val router = ProviderRouter.shared
-
-    fun SongInfo.toDesktop() = DesktopSong(
-        id = videoId,
-        title = title,
-        artist = artist,
-        album = albumName,
-        durationSeconds = durationSeconds,
-        albumArtUrl = albumArtUrl,
-        audioUrl = audioStreamUrl?.takeIf { isEpisode },
-        isEpisode = isEpisode,
-        description = description,
-        releaseDate = releaseDate
+class DesktopMusicRepository(
+    private val gateway: MusicCatalogGateway = DefaultMusicCatalogGateway(
+        cacheDir = File(System.getProperty("user.home"), ".rivara/cache")
     )
+) {
+    private fun desiredStreamQuality(): StreamQuality =
+        StreamQuality.fromLabel(DesktopPreferences.config.value.playback.streamingQuality)
 
-    /** A playable URL: local file, podcast enclosure, or a fresh stream from the providers. */
-    suspend fun resolveAudioUrl(song: DesktopSong): String? = withContext(Dispatchers.IO) {
-        song.audioUrl?.takeIf { it.startsWith("file:") || it.startsWith("/") || song.isEpisode }?.let { return@withContext it }
-        when (val result = router.resolveStream(song.id, song.title, song.artist, song.durationSeconds)) {
+    private fun desiredDownloadQuality(): StreamQuality =
+        StreamQuality.fromLabel(DesktopPreferences.config.value.playback.downloadQuality)
+
+    suspend fun resolveAudioUrl(song: DesktopSong, forDownload: Boolean = false): String? = withContext(Dispatchers.IO) {
+        song.audioUrl?.takeIf { it.startsWith("file:") || it.startsWith("/") || song.isEpisode }
+            ?.let { return@withContext it }
+        val q = if (forDownload) desiredDownloadQuality() else desiredStreamQuality()
+        when (val result = gateway.resolveStream(song.id, song.title, song.artist, song.durationSeconds, quality = q)) {
+            is StreamResult.Success -> result.streamUrl
+            is StreamResult.Failure -> null
+        }
+    }
+
+    suspend fun resolveFallbackAudioUrl(song: DesktopSong, forDownload: Boolean = false): String? = withContext(Dispatchers.IO) {
+        val q = if (forDownload) desiredDownloadQuality() else desiredStreamQuality()
+        when (val result = gateway.resolveFallbackStream(song.id, song.title, song.artist, song.durationSeconds, quality = q)) {
             is StreamResult.Success -> result.streamUrl
             is StreamResult.Failure -> null
         }
     }
 
     suspend fun searchSongs(query: String): List<DesktopSong> = withContext(Dispatchers.IO) {
-        if (query.isBlank()) return@withContext emptyList()
-        router.search(query).map { it.toDesktop() }
+        gateway.searchSongs(query).map { it.toDesktopSong() }
     }
 
-    /** Top chart from the catalog instead of a fixed list of queries. */
+    fun searchSongsStream(query: String): Flow<List<DesktopSong>> =
+        gateway.searchSongsStream(query).map { list -> list.map { it.toDesktopSong() } }
+
     suspend fun getTrendingSongs(): List<DesktopSong> = withContext(Dispatchers.IO) {
-        val chart = runCatching { SaavnCatalog.charts().firstOrNull() }.getOrNull() ?: return@withContext emptyList()
-        runCatching { SaavnCatalog.playlist(chart.id)?.songs.orEmpty() }.getOrDefault(emptyList()).map { it.toDesktop() }
+        gateway.trendingSongs().map { it.toDesktopSong() }
     }
 
-    suspend fun getCategorySongs(category: String): List<DesktopSong> = withContext(Dispatchers.IO) {
-        if (category.isBlank()) getTrendingSongs() else searchSongs(category)
-    }
-
-    /** Episodes of the best-matching podcast for [query] (real feeds, not hardcoded links). */
     suspend fun getPodcastEpisodes(query: String): List<DesktopSong> = withContext(Dispatchers.IO) {
-        val show = runCatching { com.example.musicapp.data.catalog.Shows.search(query.ifBlank { "podcast" }, 5).firstOrNull() }.getOrNull() ?: return@withContext emptyList()
+        val show = gateway.searchShows(query.ifBlank { "podcast" }, 5).firstOrNull() ?: return@withContext emptyList()
         showEpisodes(show)
     }
 
-    /** Podcasts and YouTube channels (talks, pravachans, episodes). */
-    suspend fun searchShows(query: String): List<com.example.musicapp.data.catalog.ShowRef> =
-        runCatching { com.example.musicapp.data.catalog.Shows.search(query, 10) }.getOrDefault(emptyList())
+    suspend fun searchShows(query: String): List<ShowRef> = gateway.searchShows(query, 10)
 
-    suspend fun showEpisodes(show: com.example.musicapp.data.catalog.ShowRef): List<DesktopSong> =
-        runCatching { com.example.musicapp.data.catalog.Shows.detail(show)?.episodes.orEmpty() }.getOrDefault(emptyList()).map { it.toDesktop() }
+    suspend fun showEpisodes(show: ShowRef): List<DesktopSong> =
+        gateway.showDetail(show)?.episodes.orEmpty().map { it.toDesktopSong() }
+
+    suspend fun artistPage(name: String, idHint: String? = null): ArtistPage? =
+        gateway.artistPage(name, idHint)
+
+    suspend fun searchArtists(query: String, limit: Int = 20) = gateway.searchArtists(query, limit)
+
+    suspend fun searchAlbums(query: String, limit: Int = 20) = gateway.searchAlbums(query, limit)
+
+    suspend fun searchPlaylists(query: String, limit: Int = 20) = gateway.searchPlaylists(query, limit)
+
+    suspend fun moodChannels(): List<ChannelRef> = gateway.moodChannels()
+
+    suspend fun channelPlaylists(channelId: String) = gateway.channelPlaylists(channelId)
 
     suspend fun playlistSongs(id: String): List<DesktopSong> =
-        runCatching { com.example.musicapp.data.catalog.SaavnCatalog.playlist(id)?.songs.orEmpty() }.getOrDefault(emptyList()).map { it.toDesktop() }
+        gateway.playlistDetail(id)?.songs.orEmpty().map { it.toDesktopSong() }
 
     suspend fun albumSongs(id: String): List<DesktopSong> =
-        runCatching { com.example.musicapp.data.catalog.SaavnCatalog.album(id)?.songs.orEmpty() }.getOrDefault(emptyList()).map { it.toDesktop() }
+        gateway.albumDetail(id)?.songs.orEmpty().map { it.toDesktopSong() }
 
-    suspend fun fetchLyrics(title: String, artist: String): List<SyncedLyricLine> = withContext(Dispatchers.IO) {
-        try {
-            val cleanTitle = title.replace(Regex("\\(.*\\)|\\[.*]"), "").trim()
-            val cleanArtist = artist.split(",", "&", "feat.", "ft.", "•").firstOrNull()?.trim() ?: artist
-            val encodedTitle = URLEncoder.encode(cleanTitle, "UTF-8")
-            val encodedArtist = URLEncoder.encode(cleanArtist, "UTF-8")
-            val url = "https://lrclib.net/api/get?track_name=$encodedTitle&artist_name=$encodedArtist"
+    suspend fun fetchLyrics(
+        title: String,
+        artist: String,
+        album: String = "",
+        durationSeconds: Long = 0L
+    ): List<SyncedLyricLine> =
+        gateway.fetchLyrics(title, artist, album, durationSeconds)
+            .map { SyncedLyricLine(it.timestampMs, it.text) }
 
-            val request = Request.Builder().url(url).header("User-Agent", "RivaraDesktop/2.7.7").build()
-            val response = httpClient.newCall(request).execute()
-            if (response.isSuccessful) {
-                val body = response.body?.string().orEmpty()
-                val root = json.parseToJsonElement(body).jsonObject
-                val syncedLrc = root["syncedLyrics"]?.jsonPrimitive?.contentOrNull
-                if (!syncedLrc.isNullOrBlank()) {
-                    return@withContext parseLrc(syncedLrc)
-                }
-                val plainLrc = root["plainLyrics"]?.jsonPrimitive?.contentOrNull
-                if (!plainLrc.isNullOrBlank()) {
-                    return@withContext plainLrc.lines().filter { it.isNotBlank() }.mapIndexed { i, l ->
-                        SyncedLyricLine(i * 3500L, l)
-                    }
-                }
-            }
-
-            // Fallback search on LRCLIB if exact get endpoint yielded no synced lyrics
-            val searchQuery = URLEncoder.encode("$cleanTitle $cleanArtist", "UTF-8")
-            val searchUrl = "https://lrclib.net/api/search?q=$searchQuery"
-            val searchReq = Request.Builder().url(searchUrl).header("User-Agent", "RivaraDesktop/2.7.7").build()
-            val searchResp = httpClient.newCall(searchReq).execute()
-            if (searchResp.isSuccessful) {
-                val searchBody = searchResp.body?.string().orEmpty()
-                val results = json.parseToJsonElement(searchBody).jsonArray
-                for (item in results) {
-                    val obj = item.jsonObject
-                    val synced = obj["syncedLyrics"]?.jsonPrimitive?.contentOrNull
-                    if (!synced.isNullOrBlank()) {
-                        return@withContext parseLrc(synced)
-                    }
-                    val plain = obj["plainLyrics"]?.jsonPrimitive?.contentOrNull
-                    if (!plain.isNullOrBlank()) {
-                        return@withContext plain.lines().filter { it.isNotBlank() }.mapIndexed { i, l ->
-                            SyncedLyricLine(i * 3500L, l)
-                        }
-                    }
-                }
-            }
-        } catch (_: Exception) {}
-
-        // Fallback for Yellow by Coldplay
-        if (title.contains("Yellow", ignoreCase = true)) {
-            return@withContext listOf(
-                SyncedLyricLine(10000L, "Look at the stars"),
-                SyncedLyricLine(14000L, "Look how they shine for you"),
-                SyncedLyricLine(19000L, "And everything you do"),
-                SyncedLyricLine(24000L, "Yeah, they were all yellow"),
-                SyncedLyricLine(34000L, "I came along"),
-                SyncedLyricLine(38000L, "I wrote a song for you"),
-                SyncedLyricLine(43000L, "And all the things you do"),
-                SyncedLyricLine(48000L, "And it was called \"Yellow\""),
-                SyncedLyricLine(58000L, "So then I took my turn"),
-                SyncedLyricLine(62000L, "Oh what a thing to have done"),
-                SyncedLyricLine(67000L, "And it was all yellow"),
-                SyncedLyricLine(79000L, "Your skin, oh yeah, your skin and bones"),
-                SyncedLyricLine(86000L, "Turn into something beautiful"),
-                SyncedLyricLine(92000L, "Do you know, you know I love you so?"),
-                SyncedLyricLine(98000L, "You know I love you so")
-            )
-        }
-
-        emptyList()
-    }
-
-    private fun parseLrc(lrcContent: String): List<SyncedLyricLine> {
-        val regex = Regex("\\[(\\d{2}):(\\d{2})(?:[.:](\\d{2,3}))?](.*)")
-        val lines = mutableListOf<SyncedLyricLine>()
-        lrcContent.lineSequence().forEach { line ->
-            val match = regex.find(line)
-            if (match != null) {
-                val min = match.groupValues[1].toLongOrNull() ?: 0L
-                val sec = match.groupValues[2].toLongOrNull() ?: 0L
-                val msStr = match.groupValues[3]
-                val ms = when (msStr.length) {
-                    2 -> (msStr.toLongOrNull() ?: 0L) * 10L
-                    3 -> msStr.toLongOrNull() ?: 0L
-                    else -> 0L
-                }
-                val text = match.groupValues[4].trim()
-                if (text.isNotBlank()) {
-                    lines.add(SyncedLyricLine(min * 60000L + sec * 1000L + ms, text))
-                }
-            }
-        }
-        return lines.sortedBy { it.timestampMs }
-    }
-
-    private fun cleanHtml(text: String): String {
-        return text.replace("&quot;", "\"")
-            .replace("&amp;", "&")
-            .replace("&#039;", "'")
-            .replace("&lt;", "<")
-            .replace("&gt;", ">")
-    }
+    fun SongInfo.toDesktop() = toDesktopSong()
 }
