@@ -305,12 +305,12 @@ class ProviderRouter(
         searchJob.cancel()
 
         var finalList = synchronized(collected) { rankAndDeduplicate(trimmed, collected.toList()) }
-        if (finalList.size < 3 && secondary.isNotEmpty()) {
+        if (finalList.size < 8 && secondary.isNotEmpty()) {
             val extra = coroutineScope {
                 secondary.map { provider ->
                     async(Dispatchers.IO) {
                         val hits = try {
-                            withTimeoutOrNull(1_100L) { provider.search(trimmed) }
+                            withTimeoutOrNull(1_200L) { provider.search(trimmed) }
                         } catch (_: Exception) {
                             null
                         }
@@ -322,9 +322,14 @@ class ProviderRouter(
             finalList = synchronized(collected) { rankAndDeduplicate(trimmed, collected.toList()) }
         }
 
-        LatencyTelemetry.recordStage("search_complete", trimmed, System.currentTimeMillis() - searchStartMs, "count=${finalList.size}")
+        val ytSucceeded = synchronized(collected) {
+            collected.any { (p, hits) -> p.name == "YouTube" && hits.isNotEmpty() }
+        }
+        LatencyTelemetry.recordStage("search_complete", trimmed, System.currentTimeMillis() - searchStartMs, "count=${finalList.size} yt=$ytSucceeded")
         if (finalList.isNotEmpty()) {
-            com.example.musicapp.data.network.PersistentCacheStore.putSearch(cacheKey, finalList, 30 * 60 * 1000L)
+            // Avoid poisoning the 30-min disk cache with cover-only hits when YouTube timed out or was rate-limited.
+            val cacheTtlMs = if (ytSucceeded) 30 * 60 * 1000L else 60 * 1000L
+            com.example.musicapp.data.network.PersistentCacheStore.putSearch(cacheKey, finalList, cacheTtlMs)
             send(finalList)
         } else if (!emittedNonEmpty) {
             send(emptyList())
@@ -366,14 +371,17 @@ class ProviderRouter(
             val normalizedVowels = trimmed.replace(Regex("([aeiou])\\1+", RegexOption.IGNORE_CASE), "$1")
             if (!normalizedVowels.equals(trimmed, ignoreCase = true)) {
                 resultsByProvider += queryProviders(primary, normalizedVowels, ytTimeoutMs = 2_000L, otherTimeoutMs = 900L)
-            } else if (secondary.isNotEmpty()) {
-                resultsByProvider += queryProviders(secondary, trimmed, ytTimeoutMs = 1_000L, otherTimeoutMs = 1_000L)
             }
+        }
+        if (resultsByProvider.sumOf { it.second.size } < 8 && secondary.isNotEmpty()) {
+            resultsByProvider += queryProviders(secondary, trimmed, ytTimeoutMs = 1_200L, otherTimeoutMs = 1_200L)
         }
 
         val finalResults = rankAndDeduplicate(trimmed, resultsByProvider)
         if (finalResults.isNotEmpty()) {
-            com.example.musicapp.data.network.PersistentCacheStore.putSearch(cacheKey, finalResults, 30 * 60 * 1000L)
+            val ytSucceeded = resultsByProvider.any { (p, hits) -> p.name == "YouTube" && hits.isNotEmpty() }
+            val cacheTtlMs = if (ytSucceeded) 30 * 60 * 1000L else 60 * 1000L
+            com.example.musicapp.data.network.PersistentCacheStore.putSearch(cacheKey, finalResults, cacheTtlMs)
         }
         finalResults
     }

@@ -64,7 +64,7 @@ compose.desktop {
                 org.jetbrains.compose.desktop.application.dsl.TargetFormat.Exe
             )
             packageName = "Rivara"
-            packageVersion = "3.1.5"
+            packageVersion = "3.1.6"
             description = "Rivara Music Desktop Player"
             copyright = "© 2026 Rivara. All rights reserved."
             vendor = "Rivara Music"

@@ -100,7 +100,7 @@ fun SearchScreen(
     var playlistResults by remember { mutableStateOf<List<com.example.musicapp.data.catalog.PlaylistRef>>(emptyList()) }
     var podcastResults by remember { mutableStateOf<List<com.example.musicapp.data.catalog.ShowRef>>(emptyList()) }
     var episodeResults by remember { mutableStateOf<List<com.example.musicapp.data.network.SongInfo>>(emptyList()) }
-    LaunchedEffect(searchQuery) {
+    LaunchedEffect(searchQuery, selectedFilterChip) {
         val q = searchQuery.trim()
         if (q.isBlank()) {
             artistResults = emptyList()
@@ -118,7 +118,7 @@ fun SearchScreen(
             episodeResults = emptyList()
             return@LaunchedEffect
         }
-        kotlinx.coroutines.delay(220)
+        kotlinx.coroutines.delay(320)
         val qLower = q.lowercase()
         val qJoined = qLower.replace(" ", "")
         kotlinx.coroutines.coroutineScope {
@@ -167,16 +167,30 @@ fun SearchScreen(
                 }.orEmpty()
             }
             launch {
-                // Shows (podcasts + YouTube channels) and newest episodes with tight timeout so search stays fast.
+                // Only fetch podcast/show directory & channel episodes when on the Shows tab or when
+                // the query looks explicitly podcast/show-oriented, avoiding YouTube channel bursts on song typing.
+                val qWords = qLower.split(Regex("\\s+")).filter { it.length > 1 }
+                val shouldFetchShows = selectedFilterChip == 1 ||
+                    qLower.contains("podcast") || qLower.contains("satsang") || qLower.contains("katha") || qWords.size >= 2
+                if (!shouldFetchShows) {
+                    podcastResults = emptyList()
+                    episodeResults = emptyList()
+                    return@launch
+                }
                 val shows = kotlinx.coroutines.withTimeoutOrNull(1_500L) {
                     runCatching { com.example.musicapp.data.catalog.Shows.search(q, 12) }.getOrNull()
                 }.orEmpty()
                 podcastResults = shows
-                episodeResults = shows.firstOrNull()?.let { top ->
-                    kotlinx.coroutines.withTimeoutOrNull(1_400L) {
-                        runCatching { com.example.musicapp.data.catalog.Shows.detail(top)?.episodes?.take(5) }.getOrNull()
-                    }
-                }.orEmpty()
+                val topLooksLikeShow = shows.firstOrNull()?.title?.lowercase()?.let { t ->
+                    qWords.isNotEmpty() && qWords.all { t.contains(it) }
+                } == true
+                episodeResults = if (selectedFilterChip == 1 || topLooksLikeShow) {
+                    shows.firstOrNull()?.let { top ->
+                        kotlinx.coroutines.withTimeoutOrNull(1_400L) {
+                            runCatching { com.example.musicapp.data.catalog.Shows.detail(top)?.episodes?.take(5) }.getOrNull()
+                        }
+                    }.orEmpty()
+                } else emptyList()
             }
         }
     }

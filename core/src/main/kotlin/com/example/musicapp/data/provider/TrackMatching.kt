@@ -17,7 +17,7 @@ object TrackMatching {
         "female", "male", "duet", "jhankar", "reprise", "salman", "8d"
     )
 
-    private val artistStopWords = setOf("and", "feat", "featuring", "ft", "with", "the", "official", "music")
+    private val artistStopWords = setOf("and", "feat", "featuring", "ft", "with", "the", "official", "music", "topic", "vevo", "records")
 
     fun confidence(queryTitle: String, queryArtist: String, queryDurationSeconds: Long, candidate: SongInfo): Double {
         val wantedTitle = normalize(queryTitle)

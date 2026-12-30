@@ -1,7 +1,7 @@
 {
-  "versionName": "3.1.5",
-  "versionCode": 59,
-  "minimumVersionCode": 59,
-  "apkUrl": "https://github.com/shubhthakkar06/Lumn/releases/download/v3.1.5/Lumn.apk",
-  "releaseNotes": "Rivara 3.1.5: Faster search & tap-to-play via direct stream resolution, parallel range downloads, improved song matching, responsive player layout with aligned barcode/wavy seekbar, upgraded Android Auto Home/Library/Queue experience, and slimmer 7.4 MB APK."
+  "versionName": "3.1.6",
+  "versionCode": 60,
+  "minimumVersionCode": 60,
+  "apkUrl": "https://github.com/shubhthakkar06/Lumn/releases/download/v3.1.6/Lumn.apk",
+  "releaseNotes": "Rivara 3.1.6: Much faster progressive Artist pages, broader song coverage (parallel web/android catalog + YouTube Music fallback, e.g. Training Season by Dua Lipa), Galaxy Watch search & offline downloads, and desktop parity."
 }

@@ -1,5 +1,7 @@
 package com.example.musicapp.wear.playback
 
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Bundle
 import androidx.media3.common.AudioAttributes
@@ -9,13 +11,14 @@ import androidx.media3.common.MediaMetadata
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
-import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.FileDataSource
 import androidx.media3.datasource.TransferListener
+import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
+import com.example.musicapp.data.network.OkHttpDownloader
 import com.example.musicapp.data.network.SongInfo
 import com.example.musicapp.data.provider.ProviderRouter
 import com.example.musicapp.data.provider.StreamQuality
@@ -27,8 +30,8 @@ import kotlinx.coroutines.withTimeoutOrNull
 import java.io.IOException
 
 /**
- * The watch's own player: plays to Bluetooth headphones (Wear OS asks to connect them when
- * none is), keeps going with the screen off, and plays downloaded songs offline.
+ * The watch's own player: plays to Bluetooth headphones or watch speaker, keeps playing
+ * with the screen off, and plays downloaded songs cleanly offline.
  */
 @UnstableApi
 class WatchPlaybackService : MediaSessionService() {
@@ -41,13 +44,15 @@ class WatchPlaybackService : MediaSessionService() {
         currentInstance = this
         val exo = ExoPlayer.Builder(this)
             .setMediaSourceFactory(DefaultMediaSourceFactory(this).setDataSourceFactory(TrackSourceFactory()))
-            .setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build(), true)
+            .setAudioAttributes(
+                AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build(),
+                true
+            )
             .setHandleAudioBecomingNoisy(true)
             .setWakeMode(C.WAKE_MODE_NETWORK)
             .build()
         player = exo
 
-        // Apply active audio output route (Watch speaker or Bluetooth)
         runCatching {
             val dev = com.example.musicapp.wear.audio.WatchAudioDeviceManager.get(this).activeDeviceInfo()
             exo.setPreferredAudioDevice(dev)
@@ -56,9 +61,6 @@ class WatchPlaybackService : MediaSessionService() {
         exo.addListener(object : androidx.media3.common.Player.Listener {
             override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
                 android.util.Log.e("WatchPlayback", "Player error: ${error.message}", error)
-            }
-            override fun onPlaybackStateChanged(playbackState: Int) {
-                android.util.Log.d("WatchPlayback", "Playback state changed: $playbackState, isPlaying=${exo.isPlaying}")
             }
         })
         session = MediaSession.Builder(this, exo)
@@ -84,40 +86,97 @@ class WatchPlaybackService : MediaSessionService() {
         super.onDestroy()
     }
 
-    /** Resolves rivara:// items to a downloaded file or a fresh stream when they start loading. */
+    private fun isOnline(): Boolean = runCatching {
+        val cm = getSystemService(ConnectivityManager::class.java) ?: return@runCatching true
+        val net = cm.activeNetwork ?: return@runCatching false
+        val caps = cm.getNetworkCapabilities(net) ?: return@runCatching false
+        caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+    }.getOrDefault(true)
+
+    /** Resolves `rivara://` items to downloaded files or fresh streams over OkHttp. */
     private inner class TrackSourceFactory : DataSource.Factory {
-        private val http = DefaultHttpDataSource.Factory().setUserAgent("Mozilla/5.0 (Linux; Android 14)").setAllowCrossProtocolRedirects(true)
+        private val okHttpFactory = OkHttpDataSource.Factory(OkHttpDownloader.SHARED_CLIENT)
+            .setUserAgent(OkHttpDownloader.DESKTOP_USER_AGENT)
+
         override fun createDataSource(): DataSource = object : DataSource {
             private var delegate: DataSource? = null
             private val listeners = mutableListOf<TransferListener>()
-            override fun addTransferListener(transferListener: TransferListener) { listeners += transferListener }
+
+            override fun addTransferListener(transferListener: TransferListener) {
+                listeners += transferListener
+            }
+
             override fun open(dataSpec: DataSpec): Long {
                 val uri = dataSpec.uri
-                val (source, spec) = if (uri.scheme != "rivara") {
-                    http.createDataSource() to dataSpec
-                } else {
-                    val id = uri.getQueryParameter("id").orEmpty()
-                    val local = WatchDownloads.get(this@WatchPlaybackService).file(id)
-                    if (local != null) FileDataSource() to dataSpec.buildUpon().setUri(Uri.fromFile(local)).build()
-                    else {
-                        val url = uri.getQueryParameter("ep") ?: runBlocking {
-                            withTimeoutOrNull(20_000) {
-                                (ProviderRouter.shared.resolveStream(
-                                    id, uri.getQueryParameter("t"), uri.getQueryParameter("a"),
-                                    uri.getQueryParameter("d")?.toLongOrNull() ?: 0L, quality = StreamQuality.NORMAL
-                                ) as? StreamResult.Success)?.streamUrl
-                            }
-                        } ?: throw IOException("Couldn't find a playable source")
-                        http.createDataSource() to dataSpec.buildUpon().setUri(Uri.parse(url)).build()
-                    }
+                if (uri.scheme != "rivara") {
+                    val src = okHttpFactory.createDataSource()
+                    listeners.forEach(src::addTransferListener)
+                    delegate = src
+                    return src.open(dataSpec)
                 }
-                listeners.forEach(source::addTransferListener)
-                delegate = source
-                return source.open(spec)
+
+                val id = uri.getQueryParameter("id").orEmpty()
+                val title = uri.getQueryParameter("t").orEmpty()
+                val artist = uri.getQueryParameter("a").orEmpty()
+                val duration = uri.getQueryParameter("d")?.toLongOrNull() ?: 0L
+                val local = WatchDownloads.get(this@WatchPlaybackService).file(id)
+                if (local != null) {
+                    val src = FileDataSource()
+                    listeners.forEach(src::addTransferListener)
+                    delegate = src
+                    return src.open(dataSpec.buildUpon().setUri(Uri.fromFile(local)).build())
+                }
+
+                if (!isOnline()) {
+                    throw IOException("Offline: \"$title\" isn't downloaded on watch.")
+                }
+
+                val epUrl = uri.getQueryParameter("ep")
+                if (!epUrl.isNullOrBlank()) {
+                    val src = okHttpFactory.createDataSource()
+                    listeners.forEach(src::addTransferListener)
+                    delegate = src
+                    return src.open(dataSpec.buildUpon().setUri(Uri.parse(epUrl)).build())
+                }
+
+                val resolved = runBlocking {
+                    withTimeoutOrNull(14_000) {
+                        ProviderRouter.shared.resolveStream(id, title, artist, duration, quality = StreamQuality.NORMAL)
+                    }
+                } as? StreamResult.Success
+                    ?: throw IOException("Couldn't find a playable source for \"$title\".")
+
+                val primarySource = okHttpFactory.createDataSource()
+                listeners.forEach(primarySource::addTransferListener)
+                return try {
+                    delegate = primarySource
+                    primarySource.open(dataSpec.buildUpon().setUri(Uri.parse(resolved.streamUrl)).build())
+                } catch (firstErr: Exception) {
+                    runCatching { primarySource.close() }
+                    ProviderRouter.shared.invalidateCache(id, title, artist)
+                    val fallback = runBlocking {
+                        withTimeoutOrNull(12_000) {
+                            ProviderRouter.shared.resolveStream(
+                                id, title, artist, duration,
+                                excludedProviders = setOf(resolved.providerName),
+                                quality = StreamQuality.NORMAL
+                            )
+                        }
+                    } as? StreamResult.Success ?: throw firstErr
+
+                    val fallbackSource = okHttpFactory.createDataSource()
+                    listeners.forEach(fallbackSource::addTransferListener)
+                    delegate = fallbackSource
+                    fallbackSource.open(dataSpec.buildUpon().setUri(Uri.parse(fallback.streamUrl)).build())
+                }
             }
+
             override fun read(buffer: ByteArray, offset: Int, length: Int) = delegate?.read(buffer, offset, length) ?: -1
             override fun getUri(): Uri? = delegate?.uri
-            override fun close() { delegate?.close(); delegate = null }
+            override fun close() {
+                delegate?.close()
+                delegate = null
+            }
         }
     }
 

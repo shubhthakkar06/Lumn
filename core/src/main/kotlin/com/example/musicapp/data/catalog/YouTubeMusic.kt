@@ -4,6 +4,8 @@ import com.example.musicapp.data.network.LatencyTelemetry
 import com.example.musicapp.data.network.SongInfo
 import com.example.musicapp.data.network.awaitExecute
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -34,6 +36,7 @@ object YouTubeMusic {
     @Volatile private var cachedVisitorData: String? = null
     @Volatile private var visitorFetchedAtMs: Long = 0L
     @Volatile private var searchRateLimitedUntilMs: Long = 0L
+    private val artistRefCache = java.util.concurrent.ConcurrentHashMap<String, ArtistRef>()
     /** Search filter "Songs". */
     private const val SONGS_PARAMS = "EgWKAQIIAWoKEAkQBRAKEAMQBA%3D%3D"
     /** Search filter "Artists". */
@@ -70,33 +73,28 @@ object YouTubeMusic {
     }
 
     /**
-     * Fetches the real YouTube Music artist channel page (`UC...` browseId -> Top Songs playlist
-     * `VLOLAK...` + Albums & Singles carousels), falling back to search-based discovery when
-     * no browse channel is available.
+     * Streams the YouTube Music artist channel page (`UC...` browseId): emits the shallow
+     * `browse(UC...)` response (header + inline Top Songs + Albums) first without waiting for the
+     * full `VLOLAK...` playlist, then emits the enriched 35-song catalog once `VLOLAK...` arrives.
      */
-    suspend fun artistCatalog(artistName: String, limit: Int = 35): ArtistPage? = withContext(Dispatchers.IO) {
+    fun artistCatalogStream(artistName: String, limit: Int = 35): Flow<ArtistPage> = channelFlow {
         val clean = artistName.trim()
-        if (clean.isBlank()) return@withContext null
-        val match = runCatching { searchArtists(clean, 5) }.getOrDefault(emptyList())
-            .firstOrNull { it.name.equals(clean, ignoreCase = true) }
-            ?: runCatching { searchArtists(clean, 3) }.getOrDefault(emptyList()).firstOrNull()
+        if (clean.isBlank()) return@channelFlow
+        val key = clean.lowercase()
+        val match = artistRefCache[key] ?: run {
+            val searched = runCatching { searchArtists(clean, 5) }.getOrDefault(emptyList())
+            (searched.firstOrNull { it.name.equals(clean, ignoreCase = true) } ?: searched.firstOrNull())?.also {
+                if (it.id.startsWith("UC")) artistRefCache.putIfAbsent(it.name.trim().lowercase(), it)
+            }
+        }
         val browseId = match?.id?.takeIf { it.startsWith("UC") }
         if (browseId != null) {
-            val root = browseJson(browseId)
+            val root = withContext(Dispatchers.IO) { browseJson(browseId) }
             if (root != null) {
                 val shelves = mutableListOf<JsonObject>()
                 collect(root, "musicShelfRenderer", shelves)
                 val topShelf = shelves.firstOrNull()
                 val fullListId = topShelf?.obj("bottomEndpoint")?.obj("browseEndpoint")?.str("browseId")
-                val topFromPlaylist = if (!fullListId.isNullOrBlank()) {
-                    browseJson(fullListId)?.let { plRoot ->
-                        val plRows = mutableListOf<JsonObject>()
-                        collect(plRoot, "musicResponsiveListItemRenderer", plRows)
-                        plRows.mapNotNull { row ->
-                            parseSong(row)?.let { s -> if (s.artist.isBlank()) s.copy(artist = match.name) else s }
-                        }
-                    }.orEmpty()
-                } else emptyList()
 
                 val inlineRows = mutableListOf<JsonObject>()
                 if (topShelf != null) collect(topShelf, "musicResponsiveListItemRenderer", inlineRows)
@@ -108,6 +106,32 @@ object YouTubeMusic {
                 collect(root, "musicTwoRowItemRenderer", twoRows)
                 val albums = twoRows.mapNotNull(::parseTwoRowAlbum).distinctBy { it.id }.take(16)
 
+                if (topInline.isNotEmpty() || albums.isNotEmpty()) {
+                    send(
+                        ArtistPage(
+                            id = browseId,
+                            name = match.name,
+                            imageUrl = match.imageUrl.ifBlank { topInline.firstOrNull()?.albumArtUrl.orEmpty() },
+                            followerCount = 0L,
+                            bio = "",
+                            verified = true,
+                            topSongs = topInline.distinctBy { it.videoId }.take(limit),
+                            albums = albums,
+                            similar = emptyList()
+                        )
+                    )
+                }
+
+                val topFromPlaylist = if (!fullListId.isNullOrBlank()) {
+                    withContext(Dispatchers.IO) { browseJson(fullListId) }?.let { plRoot ->
+                        val plRows = mutableListOf<JsonObject>()
+                        collect(plRoot, "musicResponsiveListItemRenderer", plRows)
+                        plRows.mapNotNull { row ->
+                            parseSong(row)?.let { s -> if (s.artist.isBlank()) s.copy(artist = match.name) else s }
+                        }
+                    }.orEmpty()
+                } else emptyList()
+
                 val extraSongs = if ((topFromPlaylist + topInline).size < 12) artistSongs(clean, limit) else emptyList()
                 val mergedSongs = (topFromPlaylist + topInline + extraSongs)
                     .distinctBy { it.videoId }
@@ -115,34 +139,51 @@ object YouTubeMusic {
                     .take(limit)
 
                 if (mergedSongs.isNotEmpty() || albums.isNotEmpty()) {
-                    return@withContext ArtistPage(
-                        id = browseId,
-                        name = match.name,
-                        imageUrl = match.imageUrl.ifBlank { mergedSongs.firstOrNull()?.albumArtUrl.orEmpty() },
-                        followerCount = 0L,
-                        bio = "",
-                        verified = true,
-                        topSongs = mergedSongs,
-                        albums = albums,
-                        similar = emptyList()
+                    send(
+                        ArtistPage(
+                            id = browseId,
+                            name = match.name,
+                            imageUrl = match.imageUrl.ifBlank { mergedSongs.firstOrNull()?.albumArtUrl.orEmpty() },
+                            followerCount = 0L,
+                            bio = "",
+                            verified = true,
+                            topSongs = mergedSongs,
+                            albums = albums,
+                            similar = emptyList()
+                        )
                     )
                 }
+                return@channelFlow
             }
         }
         val fallbackSongs = artistSongs(clean, limit)
         val fallbackAlbums = runCatching { searchAlbums(clean, 10) }.getOrDefault(emptyList())
-        if (fallbackSongs.isEmpty() && fallbackAlbums.isEmpty()) null
-        else ArtistPage(
-            id = "yt:$clean",
-            name = clean,
-            imageUrl = match?.imageUrl.orEmpty().ifBlank { fallbackSongs.firstOrNull()?.albumArtUrl.orEmpty() },
-            followerCount = 0L,
-            bio = "",
-            verified = false,
-            topSongs = fallbackSongs,
-            albums = fallbackAlbums,
-            similar = emptyList()
-        )
+        if (fallbackSongs.isNotEmpty() || fallbackAlbums.isNotEmpty()) {
+            send(
+                ArtistPage(
+                    id = "yt:$clean",
+                    name = clean,
+                    imageUrl = match?.imageUrl.orEmpty().ifBlank { fallbackSongs.firstOrNull()?.albumArtUrl.orEmpty() },
+                    followerCount = 0L,
+                    bio = "",
+                    verified = false,
+                    topSongs = fallbackSongs,
+                    albums = fallbackAlbums,
+                    similar = emptyList()
+                )
+            )
+        }
+    }
+
+    /**
+     * Fetches the real YouTube Music artist channel page (`UC...` browseId -> Top Songs playlist
+     * `VLOLAK...` + Albums & Singles carousels), falling back to search-based discovery when
+     * no browse channel is available.
+     */
+    suspend fun artistCatalog(artistName: String, limit: Int = 35): ArtistPage? = withContext(Dispatchers.IO) {
+        var latest: ArtistPage? = null
+        artistCatalogStream(artistName, limit).collect { latest = it }
+        latest
     }
 
     private fun browseJson(browseId: String): JsonObject? {
@@ -278,7 +319,11 @@ object YouTubeMusic {
             ?: return null
         val thumb = (row.obj("thumbnail")?.obj("musicThumbnailRenderer")?.obj("thumbnail")?.get("thumbnails") as? JsonArray)
             ?.lastOrNull()?.let { (it as? JsonObject)?.str("url") }.orEmpty()
-        return ArtistRef(browseId, name, normalizeArt(thumb, ""))
+        val ref = ArtistRef(browseId, name, normalizeArt(thumb, ""))
+        if (browseId.startsWith("UC")) {
+            artistRefCache[name.lowercase()] = ref
+        }
+        return ref
     }
 
     private fun parseAlbum(row: JsonObject): AlbumRef? {
@@ -346,8 +391,8 @@ object YouTubeMusic {
             http.awaitExecute(request).use { resp ->
                 httpCode = resp.code
                 if (resp.isSuccessful) resp.body?.string() else {
-                    if (resp.code == 403 || resp.code == 429) {
-                        searchRateLimitedUntilMs = System.currentTimeMillis() + 12_000L
+                    if (resp.code == 429) {
+                        searchRateLimitedUntilMs = System.currentTimeMillis() + 6_000L
                     }
                     err = "http_${resp.code}"
                     null
@@ -629,8 +674,14 @@ object YouTubeMusic {
                 ?.obj("browseEndpointContextMusicConfig")?.str("pageType").orEmpty()
             when {
                 textValue.trim() == "•" -> segment++
-                pageType == "MUSIC_PAGE_TYPE_ARTIST" || pageType == "MUSIC_PAGE_TYPE_USER_CHANNEL" ->
-                    artists += Credit(textValue.trim(), browse?.str("browseId").orEmpty())
+                pageType == "MUSIC_PAGE_TYPE_ARTIST" || pageType == "MUSIC_PAGE_TYPE_USER_CHANNEL" -> {
+                    val creditName = textValue.trim()
+                    val creditBid = browse?.str("browseId").orEmpty()
+                    if (creditName.isNotBlank() && creditBid.startsWith("UC")) {
+                        artistRefCache.putIfAbsent(creditName.lowercase(), ArtistRef(creditBid, creditName, ""))
+                    }
+                    artists += Credit(creditName, creditBid)
+                }
                 pageType == "MUSIC_PAGE_TYPE_ALBUM" -> album = textValue.trim()
                 DURATION.matches(textValue.trim()) -> duration = parseDuration(textValue.trim())
                 browse == null && segment == 0 && textValue.isNotBlank() && textValue.trim() !in setOf(",", "&", "and") ->

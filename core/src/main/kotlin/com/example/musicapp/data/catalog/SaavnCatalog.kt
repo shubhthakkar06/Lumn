@@ -97,24 +97,31 @@ object SaavnCatalog {
     /** JioSaavn images come at 50/150px; the CDN also serves 500px. */
     fun hiRes(url: String): String = url.replace(Regex("(50x50|150x150)(\\.(jpg|webp|png))"), "500x500.jpg")
 
-    /** Parses a song object in JioSaavn's classic (non-v4) format. */
+    /** Parses a song object in JioSaavn's classic or v4/more_info format. */
     fun parseSong(obj: JsonObject, decrypt: (String) -> String = ::decryptMediaUrl): SongInfo? {
         val id = obj.s("id")
         val title = unescape(obj.s("song").ifBlank { obj.s("title") })
         if (id.isBlank() || title.isBlank()) return null
-        val artists = unescape(obj.s("primary_artists").ifBlank { obj.s("singers") }.ifBlank { obj.s("music") })
-        val enc = obj.s("encrypted_media_url")
+        val more = obj["more_info"].obj()
+        val artists = unescape(
+            obj.s("primary_artists")
+                .ifBlank { obj.s("singers") }
+                .ifBlank { obj.s("music") }
+                .ifBlank { more?.s("music").orEmpty() }
+                .ifBlank { more?.s("singers").orEmpty() }
+        )
+        val enc = obj.s("encrypted_media_url").ifBlank { more?.s("encrypted_media_url").orEmpty() }
         return SongInfo(
             videoId = "saavn_$id",
             title = title,
             artist = artists,
             albumArtUrl = hiRes(obj.s("image")),
             audioStreamUrl = enc.takeIf { it.isNotBlank() }?.let(decrypt)?.takeIf { it.isNotBlank() },
-            albumName = unescape(obj.s("album")),
+            albumName = unescape(obj.s("album").ifBlank { more?.s("album").orEmpty() }),
             popularityScore = obj.s("play_count").toLongOrNull() ?: 0L,
-            durationSeconds = obj.s("duration").toLongOrNull() ?: 0L,
+            durationSeconds = (obj.s("duration").ifBlank { more?.s("duration").orEmpty() }).toLongOrNull() ?: 0L,
             language = obj.s("language"),
-            releaseDate = obj.s("release_date").ifBlank { obj.s("year") }
+            releaseDate = obj.s("release_date").ifBlank { more?.s("release_date").orEmpty() }.ifBlank { obj.s("year") }
         )
     }
 
@@ -191,7 +198,7 @@ object SaavnCatalog {
     suspend fun artistPage(artistId: String, latestFirst: Boolean = false): ArtistPage? {
         val params = mutableMapOf(
             "__call" to "artist.getArtistPageDetails", "artistId" to artistId,
-            "n_song" to "20", "n_album" to "20", "page" to "0"
+            "n_song" to "25", "n_album" to "25", "page" to "0"
         )
         if (latestFirst) {
             params["category"] = "latest"
@@ -200,7 +207,10 @@ object SaavnCatalog {
         val d = call(params).obj() ?: return null
         val name = unescape(d.s("name")).ifBlank { return null }
         val songs = songsFrom(d["topSongs"].obj()?.get("songs") ?: d["topSongs"])
-        val albums = (d["topAlbums"].obj()?.get("albums") ?: d["topAlbums"]).arr().orEmpty().mapNotNull { it.obj()?.let(::albumFrom) }
+        val topAlbums = (d["topAlbums"].obj()?.get("albums") ?: d["topAlbums"]).arr().orEmpty().mapNotNull { it.obj()?.let(::albumFrom) }
+        val singles = (d["singles"].obj()?.get("albums") ?: d["singles"]).arr().orEmpty().mapNotNull { it.obj()?.let(::albumFrom) }
+        val latest = (d["latest_release"].obj()?.get("albums") ?: d["latest_release"]).arr().orEmpty().mapNotNull { it.obj()?.let(::albumFrom) }
+        val albums = (topAlbums + latest + singles).distinctBy { it.id }
         val similar = d["similarArtists"].arr().orEmpty().mapNotNull { el ->
             val o = el.obj() ?: return@mapNotNull null
             val id = o.s("id").ifBlank { o.s("artistid") }

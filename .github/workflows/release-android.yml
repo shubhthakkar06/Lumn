@@ -84,7 +84,7 @@ jobs:
           echo "code=$VERSION_CODE" >> "$GITHUB_OUTPUT"
 
       - name: Run unit tests
-        run: ./gradlew --no-daemon --no-configuration-cache :core:test :app:testDebugUnitTest
+        run: ./gradlew --no-daemon --no-configuration-cache :core:test :app:testDebugUnitTest :wear:testDebugUnitTest
 
       - name: Upload test reports on failure
         if: failure()
@@ -94,12 +94,15 @@ jobs:
           path: |
             core/build/reports/tests
             app/build/reports/tests
+            wear/build/reports/tests
 
       - name: Build release APK
-        run: ./gradlew --no-daemon --no-configuration-cache :app:assembleRelease
+        run: ./gradlew --no-daemon --no-configuration-cache :app:assembleRelease :wear:assembleRelease
 
       - name: Name release APK
-        run: cp app/build/outputs/apk/release/app-release.apk "$RUNNER_TEMP/Lumn.apk"
+        run: |
+          cp app/build/outputs/apk/release/app-release.apk "$RUNNER_TEMP/Lumn.apk"
+          cp wear/build/outputs/apk/release/wear-release.apk "$RUNNER_TEMP/Rivara-Watch.apk"
 
       - name: Publish GitHub Release with APK
         env:
@@ -107,16 +110,16 @@ jobs:
           IS_PRERELEASE: ${{ steps.version.outputs.prerelease }}
         run: |
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
-            gh release upload "$GITHUB_REF_NAME" "$RUNNER_TEMP/Lumn.apk" --clobber
+            gh release upload "$GITHUB_REF_NAME" "$RUNNER_TEMP/Lumn.apk" "$RUNNER_TEMP/Rivara-Watch.apk" --clobber
           elif [[ "$IS_PRERELEASE" == "true" ]]; then
-            gh release create "$GITHUB_REF_NAME" "$RUNNER_TEMP/Lumn.apk" \
+            gh release create "$GITHUB_REF_NAME" "$RUNNER_TEMP/Lumn.apk" "$RUNNER_TEMP/Rivara-Watch.apk" \
               --prerelease \
               --title "Rivara ${{ steps.version.outputs.name }} ($GITHUB_REF_NAME)" \
               --notes "Pre-release verification build for Rivara ${{ steps.version.outputs.name }}."
           else
-            gh release create "$GITHUB_REF_NAME" "$RUNNER_TEMP/Lumn.apk" \
+            gh release create "$GITHUB_REF_NAME" "$RUNNER_TEMP/Lumn.apk" "$RUNNER_TEMP/Rivara-Watch.apk" \
               --title "Rivara ${{ steps.version.outputs.name }}" \
-              --notes "Rivara ${{ steps.version.outputs.name }} Android release. See the repository update notes for details."
+              --notes "Rivara ${{ steps.version.outputs.name }} Android & Wear release. Includes faster Artist pages, broader song coverage (parallel web/android catalog + YouTube Music fallback), and Galaxy Watch search/download fixes."
           fi
 
       - name: Update public app-update manifest on main

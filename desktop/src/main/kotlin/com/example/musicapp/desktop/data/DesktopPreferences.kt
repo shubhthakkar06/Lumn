@@ -30,8 +30,8 @@ data class DesktopConfigState(
 )
 
 object DesktopPreferences {
-    const val APP_VERSION_NAME = "3.1.5"
-    const val APP_VERSION_CODE = 59
+    const val APP_VERSION_NAME = "3.1.6"
+    const val APP_VERSION_CODE = 60
 
     private val json = Json { ignoreUnknownKeys = true; prettyPrint = true; encodeDefaults = true }
     val appHomeDir = File(System.getProperty("user.home"), ".rivara").apply { mkdirs() }

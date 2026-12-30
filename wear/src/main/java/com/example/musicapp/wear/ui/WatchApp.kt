@@ -89,6 +89,16 @@ fun WatchApp(player: WatchPlayer) {
     // Initial page = 2 opens right into the Player.
     val pages = rememberPagerState(initialPage = 2, pageCount = { 3 })
     var opened by remember { mutableStateOf<Pair<String, List<SongInfo>>?>(null) }
+    val context = LocalContext.current
+    val downloads = remember { WatchDownloads.get(context) }
+    val statusMsg by downloads.statusMessage.collectAsStateWithLifecycle()
+
+    LaunchedEffect(statusMsg) {
+        if (statusMsg != null) {
+            delay(2_600)
+            downloads.clearStatus()
+        }
+    }
 
     Box(Modifier.fillMaxSize().background(Color.Black)) {
         HorizontalPager(state = pages, modifier = Modifier.fillMaxSize()) { page ->
@@ -100,7 +110,32 @@ fun WatchApp(player: WatchPlayer) {
         }
         opened?.let { (title, songs) ->
             BackHandler { opened = null }
-            PlaylistDetail(title, songs, player, onClose = { opened = null }) { opened = null }
+            val liveSongs = if (title == "Downloads") {
+                val dlSongs by downloads.downloadedSongs.collectAsStateWithLifecycle()
+                dlSongs
+            } else songs
+            PlaylistDetail(title, liveSongs, player, onClose = { opened = null }) { opened = null }
+        }
+        statusMsg?.let { msg ->
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 14.dp, start = 20.dp, end = 20.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(Color(0xEE18202B))
+                    .border(1.dp, Accent.copy(alpha = 0.55f), RoundedCornerShape(14.dp))
+                    .padding(horizontal = 10.dp, vertical = 5.dp)
+            ) {
+                Text(
+                    msg,
+                    color = Color.White,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = TextAlign.Center
+                )
+            }
         }
     }
 }
@@ -493,19 +528,36 @@ private fun ClockPage(player: WatchPlayer) {
 private fun PlaylistsPage(onOpen: (String, List<SongInfo>) -> Unit) {
     val context = LocalContext.current
     val library by WatchLibrary.get(context).payload.collectAsStateWithLifecycle()
-    val downloaded by WatchDownloads.get(context).downloaded.collectAsStateWithLifecycle()
-    val allSongs = remember(library) { (library.liked + library.playlists.flatMap { it.songs }).distinctBy { it.videoId } }
-    LazyColumn(Modifier.fillMaxSize().background(Color(0xFF0B0F14)), contentPadding = PaddingValues(top = 26.dp, bottom = 40.dp, start = 16.dp, end = 16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    val downloads = remember { WatchDownloads.get(context) }
+    val downloadedSongs by downloads.downloadedSongs.collectAsStateWithLifecycle()
+    LazyColumn(
+        Modifier.fillMaxSize().background(Color(0xFF0B0F14)),
+        contentPadding = PaddingValues(top = 26.dp, bottom = 40.dp, start = 16.dp, end = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
         item {
             Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
                 Text("Your Library", color = Accent, fontWeight = FontWeight.ExtraBold, fontSize = 16.sp)
-                Text(if (library.email.isBlank()) "Open Rivara on phone to sync" else library.email, color = Color.Gray, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.clickable { WatchSyncService.refresh(context) }.padding(vertical = 2.dp)
+                ) {
+                    Text(
+                        if (library.email.isBlank()) "Tap to sync from phone" else library.email,
+                        color = Color.Gray,
+                        fontSize = 10.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Icon(Icons.Default.Refresh, "Sync", Accent, 12.dp)
+                }
             }
         }
         item { LibraryChip(Icons.Default.Favorite, "Liked Songs", "${library.liked.size} songs") { onOpen("Liked Songs", library.liked) } }
         item {
-            LibraryChip(Icons.Default.DownloadDone, "Downloads", "${downloaded.size} on watch") {
-                onOpen("Downloads", allSongs.filter { it.videoId in downloaded })
+            LibraryChip(Icons.Default.DownloadDone, "Downloads", "${downloadedSongs.size} offline on watch") {
+                onOpen("Downloads", downloadedSongs)
             }
         }
         items(library.playlists, key = { it.id }) { p ->
@@ -520,8 +572,13 @@ private fun PlaylistDetail(title: String, songs: List<SongInfo>, player: WatchPl
     val downloads = remember { WatchDownloads.get(context) }
     val downloaded by downloads.downloaded.collectAsStateWithLifecycle()
     val pending by downloads.pending.collectAsStateWithLifecycle()
+    val progressMap by downloads.progress.collectAsStateWithLifecycle()
     val saved = songs.count { it.videoId in downloaded }
-    LazyColumn(Modifier.fillMaxSize().background(Color(0xFF0B0F14)), contentPadding = PaddingValues(top = 24.dp, bottom = 40.dp, start = 16.dp, end = 16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    LazyColumn(
+        Modifier.fillMaxSize().background(Color(0xFF0B0F14)),
+        contentPadding = PaddingValues(top = 24.dp, bottom = 40.dp, start = 16.dp, end = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
         item {
             Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
                 Text(title, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp, maxLines = 2, textAlign = TextAlign.Center)
@@ -530,16 +587,31 @@ private fun PlaylistDetail(title: String, songs: List<SongInfo>, player: WatchPl
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     RoundIcon(Icons.Default.PlayArrow, "Play", 40.dp, Color.Black, Accent) { if (songs.isNotEmpty()) { player.play(songs); onPlayed() } }
                     RoundIcon(Icons.Default.Shuffle, "Shuffle", 40.dp) { if (songs.isNotEmpty()) { player.play(songs.shuffled()); onPlayed() } }
-                    RoundIcon(
-                        if (saved == songs.size && songs.isNotEmpty()) Icons.Default.DownloadDone else Icons.Default.Download,
-                        "Download all", 40.dp, if (pending.isNotEmpty()) Accent else Color.White
-                    ) { downloads.enqueue(songs) }
+                    if (title != "Downloads") {
+                        RoundIcon(
+                            if (saved == songs.size && songs.isNotEmpty()) Icons.Default.DownloadDone else Icons.Default.Download,
+                            "Download all", 40.dp, if (pending.isNotEmpty() || saved == songs.size) Accent else Color.White
+                        ) { downloads.enqueue(songs) }
+                    }
                     RoundIcon(Icons.Default.Close, "Close", 40.dp) { onClose() }
                 }
             }
         }
         itemsIndexed(songs, key = { i, s -> "${s.videoId}#$i" }) { i, s ->
-            SongChip(s, badge = when (s.videoId) { in downloaded -> "✓"; in pending -> "…"; else -> null }) { player.play(songs, i); onPlayed() }
+            val isSaved = s.videoId in downloaded
+            val isPending = s.videoId in pending
+            val pct = progressMap[s.videoId]
+            SongChip(
+                song = s,
+                isDownloaded = isSaved,
+                isDownloading = isPending,
+                downloadProgress = pct,
+                onDownloadClick = { downloads.toggle(s) },
+                onLongClick = { downloads.toggle(s) }
+            ) {
+                player.play(songs, i)
+                onPlayed()
+            }
         }
     }
 }
@@ -555,10 +627,27 @@ private fun SearchPage(player: WatchPlayer) {
     var loading by remember { mutableStateOf(false) }
     val downloads = remember { WatchDownloads.get(context) }
     val downloaded by downloads.downloaded.collectAsStateWithLifecycle()
+    val downloadedSongs by downloads.downloadedSongs.collectAsStateWithLifecycle()
+    val pending by downloads.pending.collectAsStateWithLifecycle()
+    val progressMap by downloads.progress.collectAsStateWithLifecycle()
+
     LaunchedEffect(submitted) {
-        if (submitted.isBlank()) return@LaunchedEffect
+        if (submitted.isBlank()) {
+            results = emptyList()
+            loading = false
+            return@LaunchedEffect
+        }
         loading = true
-        results = runCatching { ProviderRouter.shared.search(submitted).take(20) }.getOrDefault(emptyList())
+        val localMatches = downloadedSongs.filter {
+            it.title.contains(submitted, ignoreCase = true) || it.artist.contains(submitted, ignoreCase = true)
+        }
+        results = localMatches
+        runCatching {
+            ProviderRouter.shared.searchStream(submitted).collect { remote ->
+                val merged = (localMatches + remote).distinctBy { it.videoId }.take(24)
+                results = merged
+            }
+        }
         loading = false
     }
     val voice = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
@@ -566,29 +655,60 @@ private fun SearchPage(player: WatchPlayer) {
             r.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()?.let { query = it; submitted = it }
         }
     }
-    LazyColumn(Modifier.fillMaxSize().background(Color(0xFF0B0F14)), contentPadding = PaddingValues(top = 26.dp, bottom = 40.dp, start = 16.dp, end = 16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    LazyColumn(
+        Modifier.fillMaxSize().background(Color(0xFF0B0F14)),
+        contentPadding = PaddingValues(top = 26.dp, bottom = 46.dp, start = 16.dp, end = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
         item { Text("Search", color = Accent, fontWeight = FontWeight.ExtraBold, fontSize = 16.sp, modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center) }
         item {
-            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(Color(0xFF1C2330)).border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(20.dp)).padding(start = 12.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(Color(0xFF1C2330))
+                    .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(20.dp))
+                    .padding(start = 12.dp, end = 4.dp)
+            ) {
                 BasicTextField(
-                    value = query, onValueChange = { query = it }, singleLine = true,
-                    textStyle = TextStyle(color = Color.White, fontSize = 13.sp), cursorBrush = SolidColor(Accent),
+                    value = query,
+                    onValueChange = { query = it },
+                    singleLine = true,
+                    textStyle = TextStyle(color = Color.White, fontSize = 13.sp),
+                    cursorBrush = SolidColor(Accent),
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                     keyboardActions = KeyboardActions(onSearch = { submitted = query.trim() }),
                     modifier = Modifier.weight(1f).padding(vertical = 10.dp),
                     decorationBox = { inner -> if (query.isEmpty()) Text("Songs, artists", color = Color.Gray, fontSize = 13.sp); inner() }
                 )
-                RoundIcon(Icons.Default.Mic, "Voice search", 36.dp) {
+                if (query.isNotBlank()) {
+                    RoundIcon(Icons.Default.Search, "Search", 30.dp, Color.Black, Accent) {
+                        submitted = query.trim()
+                    }
+                    Spacer(Modifier.width(4.dp))
+                }
+                RoundIcon(Icons.Default.Mic, "Voice search", 32.dp) {
                     runCatching {
                         voice.launch(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM))
                     }
                 }
             }
         }
-        if (loading) item { Text("Searching…", color = Color.Gray, fontSize = 12.sp, modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center) }
+        if (loading && results.isEmpty()) item { Text("Searching…", color = Color.Gray, fontSize = 12.sp, modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center) }
         if (!loading && submitted.isNotBlank() && results.isEmpty()) item { Text("No results", color = Color.Gray, fontSize = 12.sp, modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center) }
         itemsIndexed(results, key = { i, s -> "${s.videoId}#$i" }) { i, s ->
-            SongChip(s, badge = if (s.videoId in downloaded) "✓" else null, onLongClick = { downloads.enqueue(listOf(s)) }) { player.play(results, i) }
+            val isSaved = s.videoId in downloaded
+            val isPending = s.videoId in pending
+            val pct = progressMap[s.videoId]
+            SongChip(
+                song = s,
+                isDownloaded = isSaved,
+                isDownloading = isPending,
+                downloadProgress = pct,
+                onDownloadClick = { downloads.toggle(s) },
+                onLongClick = { downloads.toggle(s) }
+            ) { player.play(results, i) }
         }
     }
 }
@@ -632,8 +752,16 @@ private fun RoundIcon(
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun SongChip(
-    song: SongInfo, highlighted: Boolean = false, dimmed: Boolean = false, badge: String? = null,
-    onLongClick: (() -> Unit)? = null, onClick: () -> Unit
+    song: SongInfo,
+    highlighted: Boolean = false,
+    dimmed: Boolean = false,
+    badge: String? = null,
+    isDownloaded: Boolean = false,
+    isDownloading: Boolean = false,
+    downloadProgress: Float? = null,
+    onDownloadClick: (() -> Unit)? = null,
+    onLongClick: (() -> Unit)? = null,
+    onClick: () -> Unit
 ) {
     Row(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp))
@@ -649,7 +777,31 @@ private fun SongChip(
             Text(song.title, color = if (dimmed) Color.Gray else Color.White, fontWeight = FontWeight.Bold, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(song.artist, color = Color.Gray, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-        badge?.let { Text(it, color = Accent, fontSize = 12.sp, modifier = Modifier.padding(end = 4.dp)) }
+        if (onDownloadClick != null) {
+            Spacer(Modifier.width(4.dp))
+            if (isDownloading) {
+                Box(Modifier.size(26.dp), contentAlignment = Alignment.Center) {
+                    val pct = (downloadProgress ?: 0.2f).coerceIn(0.05f, 1f)
+                    Canvas(Modifier.fillMaxSize()) {
+                        val stroke = 2.5.dp.toPx()
+                        drawArc(Color.White.copy(alpha = 0.2f), 0f, 360f, false, style = Stroke(stroke))
+                        drawArc(Accent, -90f, 360f * pct, false, style = Stroke(stroke, cap = StrokeCap.Round))
+                    }
+                    Text("${(pct * 100).toInt()}", color = Accent, fontSize = 7.sp, fontWeight = FontWeight.Bold)
+                }
+            } else {
+                RoundIcon(
+                    vector = if (isDownloaded) Icons.Default.DownloadDone else Icons.Default.Download,
+                    description = if (isDownloaded) "Remove download" else "Download",
+                    size = 26.dp,
+                    tint = if (isDownloaded) Accent else Color.White,
+                    background = if (isDownloaded) Accent.copy(alpha = 0.16f) else Color.White.copy(alpha = 0.10f),
+                    onClick = onDownloadClick
+                )
+            }
+        } else {
+            badge?.let { Text(it, color = Accent, fontSize = 12.sp, modifier = Modifier.padding(end = 4.dp)) }
+        }
     }
 }
 

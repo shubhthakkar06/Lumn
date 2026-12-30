@@ -48,6 +48,7 @@ import com.example.musicapp.ui.player.PlayerOptionsSheet
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 
 private sealed interface ArtistLoad {
     object Loading : ArtistLoad
@@ -81,17 +82,32 @@ fun ArtistScreen(
     var addToPlaylistFor by remember { mutableStateOf<SongInfo?>(null) }
 
     LaunchedEffect(artistName) {
-        val ref = runCatching { RecommendationEngine.getInstance(context).artist(artistName) }.getOrNull()
-        val page = runCatching { com.example.musicapp.data.catalog.ArtistCatalog.page(artistName, ref?.id, imageUrl) }.getOrNull()
-        if (page == null) {
-            load = ArtistLoad.NotFound
-            return@LaunchedEffect
+        load = ArtistLoad.Loading
+        var latestPage: ArtistPage? = null
+        var resolvedSimilar: List<ArtistRef> = emptyList()
+
+        kotlinx.coroutines.coroutineScope {
+            val similarDeferred = async(kotlinx.coroutines.Dispatchers.IO) {
+                val names = runCatching { DeezerArtists.relatedArtistNames(artistName, 8) }.getOrDefault(emptyList())
+                names.map { async { runCatching { SaavnCatalog.findArtist(it) }.getOrNull() } }.awaitAll().filterNotNull()
+            }
+            val streamJob = launch {
+                com.example.musicapp.data.catalog.ArtistCatalog.pageStream(artistName, null, imageUrl).collect { page ->
+                    latestPage = page
+                    val sim = page.similar.ifEmpty { resolvedSimilar }.distinctBy { it.id }.filter { it.id != page.id }
+                    load = ArtistLoad.Ready(page, sim)
+                }
+            }
+            resolvedSimilar = similarDeferred.await()
+            latestPage?.let { page ->
+                val sim = page.similar.ifEmpty { resolvedSimilar }.distinctBy { it.id }.filter { it.id != page.id }
+                load = ArtistLoad.Ready(page, sim)
+            }
+            streamJob.join()
         }
-        val similar = page.similar.ifEmpty {
-            val names = runCatching { DeezerArtists.relatedArtistNames(page.name, 8) }.getOrDefault(emptyList())
-            coroutineScope { names.map { async { runCatching { SaavnCatalog.findArtist(it) }.getOrNull() } }.awaitAll().filterNotNull() }
-        }.distinctBy { it.id }.filter { it.id != page.id }
-        load = ArtistLoad.Ready(page, similar)
+        if (latestPage == null) {
+            load = ArtistLoad.NotFound
+        }
     }
 
     val navigate = onNavigate ?: {}

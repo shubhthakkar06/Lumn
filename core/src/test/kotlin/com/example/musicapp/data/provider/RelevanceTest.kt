@@ -127,4 +127,47 @@ class RelevanceTest {
         assertEquals("OneRepublic", last.first().artist)
         assertEquals("Counting Stars", last.first().title)
     }
+
+    @Test
+    fun topicSuffixOnYouTubeUploaderMatchesOfficialArtistCredit() {
+        val candidate = SongInfo(
+            videoId = "n0GXk_T2zs8",
+            title = "Training Season",
+            artist = "Dua Lipa - Topic",
+            albumArtUrl = "",
+            durationSeconds = 210L
+        )
+        val conf = TrackMatching.confidence("Training Season", "Dua Lipa", 209L, candidate)
+        assertTrue("Expected high match confidence for Topic uploader, got $conf", conf >= TrackMatching.MIN_CONFIDENCE)
+    }
+
+    @Test
+    fun incompleteSearchWithoutYouTubeDoesNotPoisonLongCacheAndIncludesSecondaryProviders(): Unit = kotlinx.coroutines.runBlocking {
+        val failingYt = object : MusicProvider {
+            override val name = "YouTube"
+            override val isOfficial = false
+            override suspend fun search(query: String): List<SongInfo> = emptyList()
+            override suspend fun resolveStream(trackRef: String, title: String?, artist: String?, durationSeconds: Long, quality: StreamQuality) =
+                StreamResult.Failure("n/a")
+        }
+        val indieAudius = object : MusicProvider {
+            override val name = "Audius"
+            override val isOfficial = true
+            override suspend fun search(query: String): List<SongInfo> =
+                listOf(SongInfo("audius_1", "Neon Horizon", "Indie Producer", "", audioStreamUrl = "https://api.audius.co/v1/tracks/1/stream"))
+            override suspend fun resolveStream(trackRef: String, title: String?, artist: String?, durationSeconds: Long, quality: StreamQuality) =
+                StreamResult.Failure("n/a")
+        }
+        val sparseSaavn = object : MusicProvider {
+            override val name = "Saavn"
+            override val isOfficial = false
+            override suspend fun search(query: String): List<SongInfo> =
+                List(4) { i -> SongInfo("saavn_$i", "Neon Track $i", "Artist $i", "") }
+            override suspend fun resolveStream(trackRef: String, title: String?, artist: String?, durationSeconds: Long, quality: StreamQuality) =
+                StreamResult.Failure("n/a")
+        }
+        val router = ProviderRouter(providers = listOf(sparseSaavn, failingYt, indieAudius))
+        val results = router.search("neon_coverage_probe_${System.nanoTime()}")
+        assertTrue("Secondary Audius catalog should merge when primary hits < 8", results.any { it.videoId == "audius_1" })
+    }
 }

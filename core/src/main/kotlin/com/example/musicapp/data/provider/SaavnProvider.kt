@@ -4,6 +4,9 @@ import com.example.musicapp.data.network.LatencyTelemetry
 import com.example.musicapp.data.network.SongInfo
 import com.example.musicapp.data.network.awaitExecute
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -61,38 +64,52 @@ class SaavnProvider(
         }
     }
 
+    private suspend fun fetchSearchContext(query: String, ctx: String): Pair<Int?, List<SongInfo>> {
+        var httpCode: Int? = null
+        val encoded = URLEncoder.encode(query, "UTF-8")
+        val url = "https://www.jiosaavn.com/api.php?__call=search.getResults&q=$encoded&_format=json&_marker=0&ctx=$ctx&p=1&n=20"
+        val request = Request.Builder()
+            .url(url)
+            .header("User-Agent", "Mozilla/5.0 (Linux; Android 14; Mobile)")
+            .build()
+        val jsonStr = httpClient.awaitExecute(request).use { response ->
+            httpCode = response.code
+            if (response.isSuccessful) response.body?.string() else null
+        } ?: return httpCode to emptyList()
+        val root = json.parseToJsonElement(jsonStr) as? JsonObject ?: return httpCode to emptyList()
+        val parsed = (root["results"] as? JsonArray).orEmpty().mapNotNull { element ->
+            (element as? JsonObject)?.let { com.example.musicapp.data.catalog.SaavnCatalog.parseSong(it, ::decryptSaavnUrl) }
+        }
+        return httpCode to parsed
+    }
+
     override suspend fun search(query: String): List<SongInfo> = withContext(Dispatchers.IO) {
         val startMs = System.currentTimeMillis()
         val results = mutableListOf<SongInfo>()
         var httpCode: Int? = null
         var err: String? = null
         try {
-            val encoded = URLEncoder.encode(query, "UTF-8")
-            val url = "https://www.jiosaavn.com/api.php?__call=search.getResults&q=$encoded&_format=json&_marker=0&ctx=android&p=1&n=20"
-            val request = Request.Builder()
-                .url(url)
-                .header("User-Agent", "Mozilla/5.0 (Linux; Android 14; Mobile)")
-                .build()
-            val jsonStr = httpClient.awaitExecute(request).use { response ->
-                httpCode = response.code
-                if (response.isSuccessful) response.body?.string() else {
-                    err = "http_${response.code}"
-                    null
+            // Query both `android` and `web6dot0` contexts concurrently: JioSaavn serves different
+            // licensed international/recent catalogs across the two endpoints (e.g. Dua Lipa vs The Weeknd).
+            val pairs = coroutineScope {
+                listOf("android", "web6dot0").map { ctx ->
+                    async { runCatching { fetchSearchContext(query, ctx) }.getOrElse { null to emptyList() } }
+                }.awaitAll()
+            }
+            httpCode = pairs.firstNotNullOfOrNull { it.first }
+            val byId = LinkedHashMap<String, SongInfo>()
+            pairs.flatMap { it.second }.forEach { song ->
+                val prev = byId[song.videoId]
+                if (prev == null || (prev.audioStreamUrl.isNullOrBlank() && !song.audioStreamUrl.isNullOrBlank())) {
+                    byId[song.videoId] = song
+                }
+                song.audioStreamUrl?.let { stream ->
+                    memoryStreamCache[song.videoId] = stream
+                    memoryStreamCache["${song.title.lowercase()}_${song.artist.lowercase()}"] = stream
                 }
             }
-            if (jsonStr != null) {
-                val root = json.parseToJsonElement(jsonStr) as? JsonObject
-                (root?.get("results") as? JsonArray)?.forEach { element ->
-                    val song = (element as? JsonObject)?.let { com.example.musicapp.data.catalog.SaavnCatalog.parseSong(it, ::decryptSaavnUrl) }
-                        ?: return@forEach
-                    song.audioStreamUrl?.let { stream ->
-                        memoryStreamCache[song.videoId] = stream
-                        memoryStreamCache["${song.title.lowercase()}_${song.artist.lowercase()}"] = stream
-                    }
-                    results.add(song)
-                }
-                if (results.isEmpty()) err = "empty_results"
-            }
+            results.addAll(byId.values)
+            if (results.isEmpty()) err = if (httpCode != null && httpCode !in 200..299) "http_$httpCode" else "empty_results"
         } catch (e: Exception) {
             err = "${e.javaClass.simpleName}:${e.message}"
             System.err.println("SaavnProvider search failed: ${e.message}")
@@ -160,30 +177,33 @@ class SaavnProvider(
         // 2. Query song details if trackRef starts with saavn_
         if (trackRef.startsWith("saavn_")) {
             val pid = trackRef.removePrefix("saavn_")
-            try {
-                val url = "https://www.jiosaavn.com/api.php?__call=song.getDetails&pids=$pid&_format=json&_marker=0&ctx=android"
-                val request = Request.Builder()
-                    .url(url)
-                    .header("User-Agent", "Mozilla/5.0 (Linux; Android 14; Mobile)")
-                    .build()
-                val jsonStr = httpClient.newCall(request).execute().use { response ->
-                    if (response.isSuccessful) response.body?.string() else null
-                }
-                if (jsonStr != null) {
-                    val root = json.parseToJsonElement(jsonStr) as? JsonObject
-                    val songObj = root?.get(pid) as? JsonObject
-                        ?: root?.values?.firstOrNull { it is JsonObject } as? JsonObject
-                    val encUrl = songObj?.get("encrypted_media_url")?.let { (it as? JsonPrimitive)?.content }
-                    if (!encUrl.isNullOrBlank()) {
-                        val stream = decryptSaavnUrl(encUrl)
-                        if (stream.isNotBlank()) {
-                            memoryStreamCache[trackRef] = stream
-                            return@withContext StreamResult.Success(streamUrl = stream, providerName = name)
+            for (ctx in listOf("android", "web6dot0")) {
+                try {
+                    val url = "https://www.jiosaavn.com/api.php?__call=song.getDetails&pids=$pid&_format=json&_marker=0&ctx=$ctx"
+                    val request = Request.Builder()
+                        .url(url)
+                        .header("User-Agent", "Mozilla/5.0 (Linux; Android 14; Mobile)")
+                        .build()
+                    val jsonStr = httpClient.newCall(request).execute().use { response ->
+                        if (response.isSuccessful) response.body?.string() else null
+                    }
+                    if (jsonStr != null) {
+                        val root = json.parseToJsonElement(jsonStr) as? JsonObject
+                        val songObj = root?.get(pid) as? JsonObject
+                            ?: root?.values?.firstOrNull { it is JsonObject } as? JsonObject
+                        val encUrl = songObj?.get("encrypted_media_url")?.let { (it as? JsonPrimitive)?.content }
+                            ?: (songObj?.get("more_info") as? JsonObject)?.get("encrypted_media_url")?.let { (it as? JsonPrimitive)?.content }
+                        if (!encUrl.isNullOrBlank()) {
+                            val stream = decryptSaavnUrl(encUrl)
+                            if (stream.isNotBlank()) {
+                                memoryStreamCache[trackRef] = stream
+                                return@withContext StreamResult.Success(streamUrl = stream, providerName = name)
+                            }
                         }
                     }
+                } catch (_: Exception) {
+                    // try next context / title search
                 }
-            } catch (e: Exception) {
-                // pass to title search
             }
         }
 
